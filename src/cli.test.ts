@@ -85,6 +85,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
     diskSpace: () => ({ free: 200 * GIB, total: 500 * GIB }),
     teardown: () => CLEAN_TEARDOWN,
     gitTransport: () => SSH_ONLY,
+    deslop: () => 0,
     stateMachines: () => 0,
     screenshotLinks: () => ({ unlinked: [], blocked: [] }),
     personalSkills: () => [],
@@ -396,6 +397,24 @@ test("dispatches help, and rejects unknown commands and sweep actions", () => {
   }
   expect(() => main(["sweep", "list", "extra"], root, undefined, services)).toThrow("Usage: matrix sweep list");
   expect(() => main(["sweep", "retro", "chore/x", "--last", "2"], root, undefined, services)).toThrow("sweep retro takes branches or --last, not both.");
+});
+
+test("deslop scans the workspace and each present checkout, or the named ones, and forwards its flags and status", () => {
+  const calls: Array<{ directories: string[]; flags: string[] }> = [];
+  const { services } = fakeServices({
+    deslop: (_root, directories, flags) => {
+      calls.push({ directories, flags });
+      return calls.length === 1 ? 0 : 1;
+    },
+  });
+  expect(main(["deslop"], root, undefined, services)).toBe(0);
+  expect(main(["deslop", "good", "--limit", "0", "--min-score=5", "--include-tests", "--json"], root, undefined, services)).toBe(1);
+  expect(calls).toEqual([
+    { directories: [root, path.join(root, "checkouts", "good")], flags: [] },
+    { directories: [path.join(root, "checkouts", "good")], flags: ["--limit", "0", "--min-score", "5", "--include-tests", "--json"] },
+  ]);
+  expect(() => main(["deslop", "missing"], root, undefined, services)).toThrow("None of the named checkouts is present");
+  expect(() => main(["deslop", "--fix"], root, undefined, services)).toThrow("Unknown deslop option '--fix'.");
 });
 
 test("state-machines scans the workspace and each present checkout, or the named ones, and forwards its flags and status", () => {

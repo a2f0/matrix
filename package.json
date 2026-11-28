@@ -22,6 +22,7 @@
     "perf": "agent-tool perf",
     "merged-commits": "bun scripts/reports/mergedCommits.ts",
     "contributions": "bun scripts/reports/updateContributions.ts",
+    "deslop": "bun src/index.ts deslop",
     "state-machines": "bun src/index.ts state-machines",
     "secrets:backup": "bash scripts/secrets/backupSecrets.sh",
     "secrets:deploy": "bun src/index.ts deploy-secrets",
@@ -39,7 +40,7 @@
     "lint:branch-name": "agent-tool branch check"
   },
   "devDependencies": {
-    "@a2f0/agent-tool": "0.1.83",
+    "@a2f0/agent-tool": "0.1.84",
     "@biomejs/biome": "2.6.4",
     "@types/bun": "1.4.4",
     "knip": "6.44.1",
