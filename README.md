@@ -45,6 +45,7 @@ bun run status
 | `bun run perf <serve\|measure\|shot\|diff\|graph> [args...] [--from checkouts/<name>]` | Measure page load from a checkout: serve a build over HTTP/2, time cold loads to a ready signal, and diff screenshots for fidelity |
 | `bun run merged-commits [today\|yesterday\|YYYY-MM-DD] [--timezone IANA]` | Count original commits in merged PRs across the matrix, with separate workspace-inclusive totals |
 | `bun run contributions [--since YYYY-MM-DD] [--timezone IANA] [--profile DIR]` | Count each day's original commits in every matrix repository into the profile repository's history, backfilling missed days, for its web page's contributions grid |
+| `bun run deslop [repo...] [--limit N] [--min-score N] [--include-tests] [--json]` | Rank source files by simplification leads (duplicated blocks, oversized files, long functions, suppression clusters, thin-wrapper cascades) in the workspace and each checkout, with `agent-tool deslop`; read-only |
 | `bun run state-machines [repo...] [--limit N] [--min-score N] [--json]` | Rank source files that look like implicit state machines (lifecycle booleans toggled together, status strings written from many places) in the workspace and each checkout, with `agent-tool state-machines`; read-only |
 | `bun run secrets:backup [dir] [--password-file f \| --no-password]` | Archive `../matrix-secrets`, GPG-encrypted unless `--no-password` |
 | `bun run secrets:deploy [repo...] [--apply]` | Compare each repository's `ci/` secrets and variables with GitHub Actions; `--apply` sets them |

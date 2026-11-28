@@ -44,6 +44,9 @@ export const HELP = `Usage: matrix <command>
                         Group friction across sweeps; recurring causes need a lesson
   sweep resolve <kind> <cause> --resolution text [--pr url]
                         Record a recurring cause's fix, guidance, or decision
+  deslop [repo...] [--limit N] [--min-score N] [--include-tests] [--json]
+                        Rank files by simplification leads (duplicates, size, wrappers,
+                        suppressions) in the workspace and each checkout (agent-tool deslop)
   state-machines [repo...] [--limit N] [--min-score N] [--json]
                         Rank files that look like implicit state machines in the workspace and
                         each checkout (agent-tool state-machines); leads, not findings
@@ -76,6 +79,8 @@ export interface Services {
   teardown(root: string, directory: string, apply: boolean): AgentToolTeardown;
   /** How this machine's Git and gh reach GitHub. */
   gitTransport(root: string): GitTransport;
+  /** agent-tool's `deslop` over the given repositories, printing straight to the terminal; returns its exit status. */
+  deslop(root: string, directories: string[], flags: string[]): number;
   /** agent-tool's `state-machines` over the given repositories, printing straight to the terminal; returns its exit status. */
   stateMachines(root: string, directories: string[], flags: string[]): number;
   /** Clones not linked to the shared screenshot store, from agent-tool's `screenshots link --all` dry run; undefined when unreadable. */
@@ -202,6 +207,12 @@ function redDetail(report: Record<string, unknown>): string {
   return `${failed}${since}${repairs.length > 0 ? `; repair open in #${repairs.join(", #")}` : ""}`;
 }
 
+function deslop(root: string, directories: string[], flags: string[]): number {
+  const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["deslop", ...directories, ...flags], { stdio: "inherit" });
+  if (result.error) throw new Error(`agent-tool deslop could not run: ${result.error.message}`);
+  return result.status ?? 1;
+}
+
 function stateMachines(root: string, directories: string[], flags: string[]): number {
   const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["state-machines", ...directories, ...flags], { stdio: "inherit" });
   if (result.error) throw new Error(`agent-tool state-machines could not run: ${result.error.message}`);
@@ -263,6 +274,7 @@ const SERVICES: Services = {
   diskSpace,
   teardown,
   gitTransport: root => inspectGitTransport(root),
+  deslop,
   stateMachines,
   screenshotLinks,
   personalSkills: root => {
@@ -531,6 +543,29 @@ const COMMANDS = new Map<string, Handler>([
       const handler = action === undefined ? undefined : SWEEP_ACTIONS.get(action);
       if (!handler) throw new Error("Usage: matrix sweep <start|record|report|list|retro|resolve>; see matrix --help.");
       return handler(rest, context);
+    },
+  ],
+  [
+    "deslop",
+    (args, { root, manifest, services }) => {
+      const { positional, values, booleans } = parseOptions(
+        args,
+        { limit: "value", "min-score": "value", "include-tests": "boolean", json: "boolean" },
+        "deslop",
+      );
+      const flags = [
+        ...(values.limit === undefined ? [] : ["--limit", values.limit]),
+        ...(values["min-score"] === undefined ? [] : ["--min-score", values["min-score"]]),
+        ...(booleans.has("include-tests") ? ["--include-tests"] : []),
+        ...(booleans.has("json") ? ["--json"] : []),
+      ];
+      const targets = workspaceTargets(root, manifest, positional);
+      usage(targets.length > 0, "None of the named checkouts is present; run matrix sync first.");
+      return services.deslop(
+        root,
+        targets.map(target => target.path),
+        flags,
+      );
     },
   ],
   [

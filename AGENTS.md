@@ -79,8 +79,9 @@ when a session has no specific task. Acting on a suggestion still needs a
 request that authorizes it. agent-tool installs shared skills in every
 repository: [space-cleanup](.claude/skills/space-cleanup/SKILL.md) for disk
 space, [performance-pass](.claude/skills/performance-pass/SKILL.md) for page
-loads, and [optimize-ci](.claude/skills/optimize-ci/SKILL.md) for CI wall-clock
-time. Here,
+loads, [optimize-ci](.claude/skills/optimize-ci/SKILL.md) for CI wall-clock
+time, and [deslopify-refactor](.claude/skills/deslopify-refactor/SKILL.md) for
+behavior-preserving simplification (`bun run deslop`). Here,
 [merged-commits](skills/merged-commits/SKILL.md) counts original PR commits.
 Before reporting work done, `bun run teardown` must pass.
 
