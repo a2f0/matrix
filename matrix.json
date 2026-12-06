@@ -25,6 +25,7 @@
     "a2f0/openbsd",
     "a2f0/rn-sandbox",
     "a2f0/skyline",
-    "a2f0/tearleads"
+    "a2f0/tearleads",
+    "a2f0/tearleads-core"
   ]
 }
