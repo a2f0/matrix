@@ -595,20 +595,17 @@ a repository: linked Git worktrees (`<repo>-wt-*`, `<repo>-wt/<slice>`) or
 named, non-numbered sibling clones (`<repo>-issue<N>`, `<repo>-<slug>`,
 `<repo>-<slug>-review`), along with temporary sibling runtime directories
 created strictly for them. Standing checkouts — the canonical `<repo>` clone,
-numbered sibling clones (`<repo>2`, `<repo>3`, ..., `<repo>12`), clones of
-other repositories, and `checkouts/<name>` inside a matrix workspace — stay
-intact and return to their updated default branch on `reset`.
+numbered sibling clones (`<repo>2`, `<repo>3`, ...), clones of other
+repositories, and `checkouts/<name>` inside a matrix workspace — stay intact
+and return to their updated default branch on `reset`.
 
-Once `ship-pr` succeeds (merged, feature refs pruned, release/deploy and
-base-health verified), prune every ephemeral checkout the session created for
-that work, unless the user asked to keep it. Follow the safety gates and removal
-commands in agent-tool's managed `reset` and `ship-pr` skills: confirm session
-ownership and matching origin, never remove a standing/numbered checkout or the
-harness's own working directory, verify `agent-tool teardown` and clean Git
-state (including untracked files, child worktrees, stashes, non-regenerable
-ignored state such as real `.env*`, non-symlink `.secrets`, `.wrangler/state`,
-or local databases, and confirmed-landed/superseded refs), remove linked
-worktrees via `git -C <main-checkout> worktree remove <path>` (previewing
-`repo cleanup` in the main checkout first when the worktree holds the shipped
-branch), and remove standalone ephemeral clones from outside them once
-verification finishes. Preserve any checkout that fails a gate and report why.
+After a PR merges, prune every ephemeral checkout the session created for that
+work unless the user asked to keep it: remove an ephemeral linked worktree that
+holds the shipped branch before `repo cleanup --apply` so Git can delete the
+ref, and remove standalone ephemeral clones once `ship-pr` verification
+(release/deploy and base-health) finishes. Follow the safety gates, removal
+commands, and harness-working-directory exception (keeping the directory and
+reporting it ready to remove once the session exits) in agent-tool's managed
+[reset](../.claude/skills/reset/SKILL.md) and
+[ship-pr](../.claude/skills/ship-pr/SKILL.md) skills rather than duplicating
+their checklist here. Preserve any checkout that fails a gate and report why.

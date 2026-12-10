@@ -310,8 +310,8 @@ directories can make delegated agents stop for permission prompts.
    prunes the shipped branches; verify the local feature ref is gone unless the
    request keeps it. A checkout requiring an atomic lease keeps its stronger
    cleanup procedure. Prune ephemeral task worktrees and named sibling clones
-   once `ship-pr` succeeds, keeping standing and numbered checkouts (`<repo>`,
-   `<repo>2`, ...; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
+   after shipping, keeping standing checkouts (`<repo>`, `<repo>2`, ..., and
+   `checkouts/<name>`; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
    Reinstall documented dependencies and hooks after returning to the default
    branch.
 9. Before the final report, run `bun run sweep retro`. Give each recurring
