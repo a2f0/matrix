@@ -587,3 +587,25 @@ agent-tool manages, link or not, across `~/.agents/skills`,
 configuration directory agent-tool would find. Login, folder trust, plugins,
 and user-scope MCP servers such as [Sentry](secrets.md#sentry-mcp) stay per
 harness configuration directory.
+
+## Ephemeral checkouts
+
+Parallel agents and task-scoped workflows may create ephemeral checkouts beside
+a repository: linked Git worktrees (`<repo>-wt-*`, `<repo>-wt/<slice>`) or
+named, non-numbered sibling clones (`<repo>-issue<N>`, `<repo>-<slug>`,
+`<repo>-<slug>-review`), along with temporary sibling runtime directories
+created strictly for them. Standing checkouts — the canonical `<repo>` clone,
+numbered sibling clones (`<repo>2`, `<repo>3`, ...), clones of other
+repositories, and `checkouts/<name>` inside a matrix workspace — stay intact
+and return to their updated default branch on `reset`.
+
+After a PR merges, prune every ephemeral checkout the session created for that
+work unless the user asked to keep it: remove an ephemeral linked worktree that
+holds the shipped branch before `repo cleanup --apply` so Git can delete the
+ref, and remove standalone ephemeral clones once `ship-pr` verification
+(release/deploy and base-health) finishes. Follow the safety gates, removal
+commands, and harness-working-directory exception (keeping the directory and
+reporting it ready to remove once the session exits) in agent-tool's managed
+[reset](../.claude/skills/reset/SKILL.md) and
+[ship-pr](../.claude/skills/ship-pr/SKILL.md) skills rather than duplicating
+their checklist here. Preserve any checkout that fails a gate and report why.
