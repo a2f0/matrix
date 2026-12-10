@@ -120,10 +120,9 @@ Before reporting work done, `bun run teardown` must pass.
    Run the checkout's own hooks and linters over the installed skills before
    committing; managed skills cannot be edited, so exclude their directories
    from a linter that rejects them.
-5. Make sure the root `.gitignore` lists `.DS_Store` as a plain pattern, so it
-   matches at every depth. Every managed repository ignores macOS Finder
-   metadata, so it never shows up as a local change or holds back `sync`; add
-   the rule in the onboarding change when it is missing.
+5. Ensure the root `.gitignore` lists `.DS_Store` as a plain pattern (matching
+   at every depth) so Finder metadata never blocks `sync`; add it while
+   onboarding if missing.
 6. Bring its READMEs to the [README rules](#readme-files) in the onboarding
    change.
 7. Run `bun run audit <name>` once those changes merge, and report any rule it
@@ -151,15 +150,11 @@ skills. Preserve documented package-script names as the normal entrypoints.
 
 ## Output capture
 
-Every managed repository runs noisy finite commands through agent-tool's `run`
-command, which keeps full output in a private log and returns a compact
-receipt, and reads logs back with `logs`. They are exposed as the `agent:run`
-and `agent:logs` package scripts, and each `AGENTS.md` has an `Output capture`
-section adapted from the text in
-[docs/tooling.md](docs/tooling.md#output-capture), which also says what to
-capture and what to keep visible. READMEs never mention it. Bring a newly
-onboarded repository to it, and change the shared text there before diverging
-in one repository.
+Every managed repository exposes agent-tool's `run` and `logs` as `agent:run`
+and `agent:logs` package scripts and carries an `Output capture` section in
+`AGENTS.md` adapted from [docs/tooling.md](docs/tooling.md#output-capture)
+(never in a README). Change the shared text there before diverging in one
+repository.
 
 ## Push gates
 
@@ -314,8 +309,11 @@ directories can make delegated agents stop for permission prompts.
    `bun run sync`. Its `agent-tool repo cleanup <pr> <shipped-head> --apply`
    prunes the shipped branches; verify the local feature ref is gone unless the
    request keeps it. A checkout requiring an atomic lease keeps its stronger
-   cleanup procedure. Reinstall documented dependencies and hooks after
-   returning to the default branch.
+   cleanup procedure. Prune ephemeral task worktrees and named sibling clones
+   once `ship-pr` succeeds, keeping standing and numbered checkouts (`<repo>`,
+   `<repo>2`, ...; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
+   Reinstall documented dependencies and hooks after returning to the default
+   branch.
 9. Before the final report, run `bun run sweep retro`. Give each recurring
    cause a resolution in the repository that owns it: a fix, guidance, or a
    recorded decision, shipped as its own PR or listed as a follow-up in the
