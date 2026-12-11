@@ -442,7 +442,12 @@ and refactors; it does not replace the repository's validation.
 omp can coordinate `ship-pr`; the pinned agent-tool's independent reviewer
 adapters are Antigravity CLI (`agy`), Claude Code, Codex, and OpenCode. Choose a different
 model/provider from the author where possible. No omp reviewer adapter is
-required to author or ship from omp.
+required to author or ship from omp. A reviewer listed under `review.disabled`
+in agent-tool's per-user configuration (`~/.config/agent-tool/config.json`),
+for example while its subscription lapses, is off in every checkout pinning
+0.1.94 or newer: `agent-tool doctor` lists the enabled reviewers and
+`agent-tool review` refuses the rest. Change that file only at the user's
+request.
 
 The generated Claude/Codex command permission files are not omp approval
 policy. Keep the user's omp approval settings; the workspace does not enable
