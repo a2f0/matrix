@@ -442,7 +442,8 @@ and refactors; it does not replace the repository's validation.
 omp can coordinate `ship-pr`; the pinned agent-tool's independent reviewer
 adapters are Antigravity CLI (`agy`), Claude Code, Codex, and OpenCode. Choose a different
 model/provider from the author where possible. No omp reviewer adapter is
-required to author or ship from omp.
+required to author or ship from omp. [Reviewers](#reviewers) says how to
+turn one off.
 
 The generated Claude/Codex command permission files are not omp approval
 policy. Keep the user's omp approval settings; the workspace does not enable
@@ -564,6 +565,18 @@ classifier hold them until the user asks. Package scripts are not classified,
 so `bun run` and `agent:run` keep the harness default.
 `bun run audit --rule harness-permissions` reports repositories that lack the
 files, have an unreadable manifest, or omit the check.
+
+## Reviewers
+
+`ship-pr` and `cross-agent-review` choose among agent-tool's review adapters,
+Antigravity CLI (`agy`), Claude Code, Codex, and OpenCode, preferring a
+model/provider other than the author's. A reviewer listed under
+`review.disabled` in agent-tool's per-user configuration
+(`~/.config/agent-tool/config.json`), for example while its subscription
+lapses, is off in every checkout pinning 0.1.94 or newer, whichever harness
+coordinates: `agent-tool doctor` lists the enabled reviewers and
+`agent-tool review` refuses the rest. The file lives outside every checkout,
+so no audit rule can check it. Change it only at the user's request.
 
 ## Shared skills
 
