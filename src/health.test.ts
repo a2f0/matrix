@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Audit } from "./audit";
+import { parsePruneReport } from "./branches";
 import type { CheckoutStatus } from "./checkouts";
 import { assessHealth, markdownHealth } from "./health";
 import type { Retro } from "./sweepRetro";
@@ -46,6 +47,7 @@ test("reports nothing to do for a healthy matrix", () => {
       "- Disk: 69 GiB free of 926 GiB.",
       "- Discovery: not checked; run with --remote.",
       "- Default branches: not checked; run with --remote.",
+      "- Branches: not checked; run with --remote.",
       "- Sweeps: 0 ledgers read; no unresolved recurring friction; nothing unfinished.",
       "",
       "## Next steps",
@@ -159,6 +161,7 @@ test("reports leftover processes, Git transport, unaudited checkouts, and lost r
       "- Running: teardown fails in a2f0/one.",
       "- Discovery: 0 new repositories, 1 no longer found.",
       "- Default branches: not checked; run with --remote.",
+      "- Branches: not checked; run with --remote.",
       "- Sweeps: 0 ledgers read; no unresolved recurring friction; 1 unfinished.",
       "",
       "## Next steps",
@@ -191,6 +194,7 @@ test("renders a clean remote report with Git on SSH and nothing running", () => 
       "- Running: repository teardown checks pass.",
       "- Discovery: matrix.json matches the owner's repositories.",
       "- Default branches: not checked; run with --remote.",
+      "- Branches: not checked; run with --remote.",
       "- Sweeps: 0 ledgers read; no unresolved recurring friction; nothing unfinished.",
       "",
       "## Next steps",
@@ -254,4 +258,42 @@ test("reports default-branch CI and asks for a red branch's repair before standa
   expect(markdownHealth(health)).toContain(
     "- Default branches: 1 green, red in a2f0/two, running in a2f0/three, no push CI in a2f0/four, unread in a2f0/five.",
   );
+});
+
+test("suggests deleting orphaned branches, automatic deletion, and settling stale work no PR holds", () => {
+  const now = new Date("2026-12-11T12:00:00Z");
+  const keep = (name: string, reason: string, committedDate: string) => ({ name, action: "keep", reason, committedDate });
+  const nc = parsePruneReport(
+    "a2f0/nc",
+    {
+      repo: "a2f0/nc",
+      deleteBranchOnMerge: false,
+      prune: [{ name: "feat/a" }, { name: "feat/b" }],
+      keep: [
+        keep("main", "default", "2026-12-11T00:00:00Z"),
+        // A fresh push is a session about to open its PR; only older work is stale.
+        keep("feat/fresh", "unmerged", "2026-12-09T00:00:00Z"),
+        keep("feat/old", "unmerged", "2026-11-18T00:00:00Z"),
+        keep("feat/open", "open-pr", "2026-10-01T00:00:00Z"),
+      ],
+    },
+    now,
+  );
+  expect(nc).toEqual({ repo: "a2f0/nc", status: "read", orphaned: ["feat/a", "feat/b"], stale: [{ name: "feat/old", days: 23 }], autoDelete: false });
+  const tidy = parsePruneReport("a2f0/tidy", { repo: "a2f0/tidy", deleteBranchOnMerge: true, prune: [{ name: "fix/c" }], keep: [] }, now);
+  expect(parsePruneReport("workspace", { error: "nope" })).toEqual({ repo: "workspace", status: "unknown", detail: "branch prune printed no report" });
+  const health = assessHealth({
+    statuses: [status("a2f0/nc"), status("a2f0/tidy")],
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+    branches: [nc, tidy, { repo: "a2f0/odd", status: "unknown", detail: "gh: HTTP 502" }],
+  });
+  expect(health.suggestions).toEqual([
+    "Delete 3 orphaned branches on GitHub in a2f0/nc, a2f0/tidy: `bun run branches --apply`; see docs/health.md#orphaned-branches.",
+    "Let GitHub delete merged branches in a2f0/nc: `gh repo edit <repo> --delete-branch-on-merge`; see docs/health.md#orphaned-branches.",
+    "Settle 1 branch in a2f0/nc holding commits on no PR (feat/old, 23 days): abandon superseded work with `agent-tool branch abandon`; see docs/health.md#orphaned-branches.",
+    "Check a2f0/odd's branches by hand: gh: HTTP 502.",
+  ]);
+  expect(markdownHealth(health)).toContain("- Branches: 3 orphaned branches, 1 stale without a PR, unread in a2f0/odd.");
 });

@@ -84,6 +84,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
     baseHealth: repo => ({ repo, status: "green" }),
     diskSpace: () => ({ free: 200 * GIB, total: 500 * GIB }),
     teardown: () => CLEAN_TEARDOWN,
+    branchPrune: (_root, directory) => ({ repo: `a2f0/${path.basename(directory)}`, defaultBranch: "main", deleteBranchOnMerge: true, prune: [], keep: [] }),
     gitTransport: () => SSH_ONLY,
     deslop: () => 0,
     stateMachines: () => 0,
@@ -127,6 +128,8 @@ test("health reports findings without the network unless asked, and exits zero",
   expect(markdown).toContain("- Discovery: 1 new repository, 0 no longer found.");
   // Only present checkouts are asked about; a2f0/missing has none.
   expect(markdown).toContain("- Default branches: 1 green.");
+  // The workspace's repository and the present checkout's.
+  expect(markdown).toContain("- Branches: no orphaned branches.");
   expect(markdown).toContain("Onboard a2f0/new: `bun run discover --apply`");
   expect(markdown).toContain("- Git: GitHub over SSH through ssh.github.com:443, no HTTPS credential helper, gh on SSH.");
 });
@@ -523,4 +526,55 @@ test("summarizes agent-tool's push-gate and base-health reports", () => {
   ).toEqual({ repo: "a2f0/x", status: "red", detail: "checks failing since #12 and earlier merges; repair open in #14" });
   expect(parseBaseHealthReport("a2f0/x", { status: "red", breakingRange: null })).toEqual({ repo: "a2f0/x", status: "red", detail: "checks failing" });
   expect(parseBaseHealthReport("a2f0/x", { status: "broken" })).toEqual({ repo: "a2f0/x", status: "unknown", detail: 'base-health reported "broken"' });
+});
+
+test("branches previews or prunes each repository's branches on GitHub, and fails when one cannot be pruned", () => {
+  const calls: Array<{ directory: string; apply: boolean }> = [];
+  const report = (directory: string, apply: boolean) => ({
+    repo: directory === root ? "a2f0/matrix" : "a2f0/good",
+    defaultBranch: "main",
+    deleteBranchOnMerge: false,
+    prune: [{ name: "feat/done", oid: "a".repeat(40), committedDate: null, action: "delete", reason: "merged", pr: { number: 4 } }],
+    keep: [
+      { name: "main", action: "keep", reason: "default" },
+      { name: "feat/wip", action: "keep", reason: "unmerged", aheadBy: 2, committedDate: "2026-12-01T00:00:00Z" },
+    ],
+    ...(apply && { applied: true, results: [{ name: "feat/done", outcome: directory === root ? "deleted" : "failed", error: "HTTP 422" }] }),
+  });
+  const { services, writes } = fakeServices({
+    branchPrune: (_root, directory, apply) => {
+      calls.push({ directory, apply });
+      return report(directory, apply);
+    },
+  });
+  expect(main(["branches"], root, undefined, services)).toBe(0);
+  const preview = JSON.parse(writes.join("")) as { ok: boolean; applied: boolean; repos: Array<Record<string, unknown>> };
+  expect(preview).toMatchObject({ ok: true, applied: false });
+  expect(preview.repos.map(repo => repo.repo)).toEqual(["a2f0/matrix", "a2f0/good"]);
+  expect(preview.repos[1]).toMatchObject({
+    deleteBranchOnMerge: false,
+    prune: [{ name: "feat/done", reason: "merged" }],
+    unmerged: [{ name: "feat/wip", aheadBy: 2 }],
+    failed: [],
+  });
+  expect(calls).toEqual([
+    { directory: root, apply: false },
+    { directory: path.join(root, "checkouts", "good"), apply: false },
+  ]);
+
+  writes.length = 0;
+  expect(main(["branches", "--apply"], root, undefined, services)).toBe(1);
+  const applied = JSON.parse(writes.join("")) as { ok: boolean; repos: Array<Record<string, unknown>> };
+  expect(applied.ok).toBe(false);
+  expect(applied.repos.map(repo => repo.failed)).toEqual([[], ["feat/done"]]);
+
+  const unreadable = fakeServices({
+    branchPrune: () => {
+      throw new Error("gh: HTTP 502");
+    },
+  });
+  expect(main(["branches", "good"], root, undefined, unreadable.services)).toBe(1);
+  expect(JSON.parse(unreadable.writes.join(""))).toEqual({ ok: false, applied: false, repos: [{ repo: "a2f0/good", error: "gh: HTTP 502" }] });
+  expect(() => main(["branches", "missing"], root, undefined, services)).toThrow("None of the named checkouts is present");
+  expect(() => main(["branches", "--force"], root, undefined, services)).toThrow("Unknown branches option '--force'.");
 });
