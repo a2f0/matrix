@@ -29,11 +29,19 @@ function entries(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(object).filter(entry => entry !== undefined) : [];
 }
 
-/** `branch prune`'s preview (agent-tool 0.1.95), reduced to what health acts on; `repo` names it when the report does not. */
-export function parsePruneReport(repo: string, report: Record<string, unknown>, now = new Date()): RemoteBranches {
-  const named = typeof report.repo === "string" ? report.repo : repo;
-  if (!Array.isArray(report.prune) || !Array.isArray(report.keep) || typeof report.deleteBranchOnMerge !== "boolean")
-    return { repo: named, status: "unknown", detail: "branch prune printed no report" };
+type PruneReport = Record<string, unknown> & { prune: unknown[]; keep: unknown[]; deleteBranchOnMerge: boolean };
+
+/** Whether `branch prune` printed its report, which always has these fields; otherwise why not, with any error it gave. */
+function pruneReport(report: Record<string, unknown>): PruneReport | string {
+  if (Array.isArray(report.prune) && Array.isArray(report.keep) && typeof report.deleteBranchOnMerge === "boolean") return report as PruneReport;
+  return `branch prune printed no report${typeof report.error === "string" ? `: ${report.error}` : ""}`;
+}
+
+/** `branch prune`'s preview (agent-tool 0.1.98), reduced to what health acts on; `repo` names it when the report does not. */
+export function parsePruneReport(repo: string, raw: Record<string, unknown>, now = new Date()): RemoteBranches {
+  const named = typeof raw.repo === "string" ? raw.repo : repo;
+  const report = pruneReport(raw);
+  if (typeof report === "string") return { repo: named, status: "unknown", detail: report };
   const orphaned = entries(report.prune).flatMap(branch => (typeof branch.name === "string" ? [branch.name] : []));
   const stale = entries(report.keep).flatMap(branch => {
     if (branch.reason !== "unmerged" || typeof branch.name !== "string" || typeof branch.committedDate !== "string") return [];
@@ -67,7 +75,7 @@ export function branchSuggestions(branches: RemoteBranches[]): string[] {
       `Settle ${plural(branch.stale.length, "branch", "branches")} in ${branch.repo} holding commits on no PR (${list(
         branch.stale.map(stale => `${stale.name}, ${stale.days} days`),
         3,
-      )}): abandon superseded work with \`agent-tool branch abandon\`; see docs/health.md#orphaned-branches.`,
+      )}): abandon superseded work with \`node_modules/.bin/agent-tool --repo checkouts/<name> branch abandon\`; see docs/health.md#orphaned-branches.`,
     );
   for (const branch of branches) if (branch.status === "unknown") suggestions.push(`Check ${branch.repo}'s branches by hand: ${branch.detail}.`);
   return suggestions;
@@ -95,7 +103,7 @@ export function branchesLine(branches: RemoteBranches[] | undefined): string {
  */
 export interface PruneSummary {
   readonly repo: string;
-  readonly deleteBranchOnMerge: boolean | null;
+  readonly deleteBranchOnMerge: boolean;
   readonly prune: Record<string, unknown>[];
   readonly unmerged: Record<string, unknown>[];
   readonly results?: Record<string, unknown>[];
@@ -103,13 +111,13 @@ export interface PruneSummary {
 }
 
 /** Summarize one repository's `branch prune` run; a report without its preview fields is an error, not an empty repository. */
-export function summarizePrune(repo: string, report: Record<string, unknown>): PruneSummary {
-  if (!Array.isArray(report.prune) || !Array.isArray(report.keep) || typeof report.deleteBranchOnMerge !== "boolean")
-    throw new Error(`branch prune printed no report${typeof report.error === "string" ? `: ${report.error}` : ""}`);
+export function summarizePrune(repo: string, raw: Record<string, unknown>): PruneSummary {
+  const report = pruneReport(raw);
+  if (typeof report === "string") throw new Error(report);
   const results = Array.isArray(report.results) ? entries(report.results) : undefined;
   return {
     repo: typeof report.repo === "string" ? report.repo : repo,
-    deleteBranchOnMerge: typeof report.deleteBranchOnMerge === "boolean" ? report.deleteBranchOnMerge : null,
+    deleteBranchOnMerge: report.deleteBranchOnMerge,
     prune: entries(report.prune),
     unmerged: entries(report.keep).filter(branch => branch.reason === "unmerged"),
     ...(results && { results }),

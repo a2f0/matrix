@@ -316,8 +316,8 @@ directories can make delegated agents stop for permission prompts.
    after shipping, keeping standing checkouts (`<repo>`, `<repo>2`, ..., and
    `checkouts/<name>`; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
    Reinstall documented dependencies and hooks after returning to the default
-   branch. Then `bun run branches <repo...> --apply` prunes what the sweep's
-   PRs left on GitHub.
+   branch. If authorized, `bun run branches <repo...> --apply` prunes every
+   orphaned branch there.
 9. Before the final report, run `bun run sweep retro`. Give each recurring
    cause a resolution in the repository that owns it: a fix, guidance, or a
    recorded decision, shipped as its own PR or listed as a follow-up in the

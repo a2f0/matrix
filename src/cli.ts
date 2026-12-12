@@ -268,6 +268,8 @@ function branchPrune(root: string, directory: string, apply: boolean): Record<st
   const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "branch", "prune", ...(apply ? ["--apply"] : [])], {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
+    // A stuck GitHub read must not hang health --remote; a large repository's scan takes well under this.
+    timeout: 300_000,
   });
   if (result.error) throw new Error(`agent-tool branch prune could not run: ${result.error.message}`);
   if (result.status !== 0 && result.status !== 1)
