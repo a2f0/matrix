@@ -176,6 +176,8 @@ export function readPruneRun(run: PruneRun, apply = false): Record<string, unkno
   // A preview exits 1 only on an error; with --apply, 1 means a deletion failed and the report says which.
   const exitedNormally = !run.error && (run.status === 0 || (apply && run.status === 1));
   const report = exitedNormally ? parseObject(run.stdout) : undefined;
-  if (report) return report;
-  throw new Error(pruneRunFailure(run, apply, exitedNormally));
+  if (!report) throw new Error(pruneRunFailure(run, apply, exitedNormally));
+  const failed = records(report.results).some(result => result.outcome === "failed");
+  if (run.status === 1 && !failed) throw new Error("agent-tool branch prune --apply exited 1 without naming a failed deletion; rerun the preview");
+  return report;
 }

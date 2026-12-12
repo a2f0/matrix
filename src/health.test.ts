@@ -307,6 +307,15 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
     "Check a2f0/odd's branches by hand: gh: HTTP 502.",
   ]);
   expect(markdownHealth(health)).toContain("- Branches: 3 orphaned branches, 1 stale without a PR, unread in a2f0/odd.");
+  // The workspace's own repository has no checkout name, so only the unnamed run reaches it.
+  const workspace = parsePruneReport(
+    "workspace",
+    { repo: "a2f0/matrix", deleteBranchOnMerge: true, prune: [{ name: "feat/x" }], keep: [] },
+    { now, checkout: "." },
+  );
+  expect(assessHealth({ statuses: [], unmanaged: [], audit: cleanAudit, retro: quietRetro, branches: [workspace, tidy] }).suggestions).toContain(
+    "Delete 2 orphaned branches on GitHub in a2f0/matrix, a2f0/tidy: `bun run branches --apply`, which prunes every repository, the workspace's included; see docs/health.md#orphaned-branches.",
+  );
   // With no repository read, nothing is called clean.
   const unread = assessHealth({
     statuses: [],
