@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "agentToolVersion": "0.1.94",
+  "agentToolVersion": "0.1.98",
   "scope": "all",
   "claude": {
     "allow": [
@@ -39,7 +39,6 @@
       "Bash(bun run agent-tool review carry *)",
       "Bash(bun run agent-tool images list *)",
       "Bash(bun run agent-tool graph check *)",
-      "Bash(bun run agent-tool deslop *)",
       "Bash(bun run agent-tool state-machines *)",
       "Bash(bun run agent-tool permissions show *)",
       "Bash(bun run agent-tool permissions check *)",
@@ -62,6 +61,7 @@
       "Bash(bun run agent-tool skills install *)",
       "Bash(bun run agent-tool hooks install *)",
       "Bash(bun run agent-tool teardown *)",
+      "Bash(bun run agent-tool deslop *)",
       "Bash(bun run agent-tool branch push *)",
       "Bash(bun run agent-tool pr open *)",
       "Bash(bun run agent-tool pr cancel-runs *)",
@@ -110,7 +110,6 @@
       "Bash(node_modules/.bin/agent-tool review carry *)",
       "Bash(node_modules/.bin/agent-tool images list *)",
       "Bash(node_modules/.bin/agent-tool graph check *)",
-      "Bash(node_modules/.bin/agent-tool deslop *)",
       "Bash(node_modules/.bin/agent-tool state-machines *)",
       "Bash(node_modules/.bin/agent-tool permissions show *)",
       "Bash(node_modules/.bin/agent-tool permissions check *)",
@@ -133,6 +132,7 @@
       "Bash(node_modules/.bin/agent-tool skills install *)",
       "Bash(node_modules/.bin/agent-tool hooks install *)",
       "Bash(node_modules/.bin/agent-tool teardown *)",
+      "Bash(node_modules/.bin/agent-tool deslop *)",
       "Bash(node_modules/.bin/agent-tool branch push *)",
       "Bash(node_modules/.bin/agent-tool pr open *)",
       "Bash(node_modules/.bin/agent-tool pr cancel-runs *)",
@@ -181,7 +181,6 @@
       "Bash(agent-tool review carry *)",
       "Bash(agent-tool images list *)",
       "Bash(agent-tool graph check *)",
-      "Bash(agent-tool deslop *)",
       "Bash(agent-tool state-machines *)",
       "Bash(agent-tool permissions show *)",
       "Bash(agent-tool permissions check *)",
@@ -204,6 +203,7 @@
       "Bash(agent-tool skills install *)",
       "Bash(agent-tool hooks install *)",
       "Bash(agent-tool teardown *)",
+      "Bash(agent-tool deslop *)",
       "Bash(agent-tool branch push *)",
       "Bash(agent-tool pr open *)",
       "Bash(agent-tool pr cancel-runs *)",
@@ -222,6 +222,6 @@
   },
   "codex": {
     "file": ".codex/rules/agent-tool.rules",
-    "sha256": "8693f4aa2d000ad24eaf39341dfa710590d42c075f105c9a78a98aa4c559af1e"
+    "sha256": "2f39a70b106ec8c59b4450071631e63fe2a77d93bb8033036be94c71fbe2f9ae"
   }
 }

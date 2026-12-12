@@ -5,7 +5,7 @@
     "": {
       "name": "matrix",
       "devDependencies": {
-        "@a2f0/agent-tool": "0.1.94",
+        "@a2f0/agent-tool": "0.1.98",
         "@biomejs/biome": "2.6.4",
         "@types/bun": "1.4.4",
         "knip": "6.44.1",
@@ -15,7 +15,7 @@
     },
   },
   "packages": {
-    "@a2f0/agent-tool": ["@a2f0/agent-tool@0.1.94", "", { "dependencies": { "@resvg/resvg-wasm": "2.6.2" }, "bin": { "agent-tool": "src/index.ts" } }, "sha512-ZNTMWrEeZpBOlZuKsYC2GoZc//qKUdOEhn1dSoyATiE7Zl/0VuebP1epMBFmKlPv65g6xT8fhsA1BTMzUA3t4A=="],
+    "@a2f0/agent-tool": ["@a2f0/agent-tool@0.1.98", "", { "dependencies": { "@resvg/resvg-wasm": "2.6.2" }, "bin": { "agent-tool": "src/index.ts" } }, "sha512-6GEqOlYA8tFJ+iexPu0VQ6E+u8xT/PgQmmYf3zGsxYv/maF6VxNUmLlPSDlmx3ddNo2qPNGwnh6xOdCoA80zjQ=="],
 
     "@biomejs/biome": ["@biomejs/biome@2.6.4", "", { "optionalDependencies": { "@biomejs/cli-android-arm64": "2.6.4", "@biomejs/cli-android-x64": "2.6.4", "@biomejs/cli-darwin-arm64": "2.6.4", "@biomejs/cli-darwin-x64": "2.6.4", "@biomejs/cli-linux-arm64": "2.6.4", "@biomejs/cli-linux-arm64-musl": "2.6.4", "@biomejs/cli-linux-x64": "2.6.4", "@biomejs/cli-linux-x64-musl": "2.6.4", "@biomejs/cli-win32-arm64": "2.6.4", "@biomejs/cli-win32-x64": "2.6.4" }, "bin": { "biome": "bin/biome" } }, "sha512-8sKKwaNW4ot22awZ3lBjwWLHnUFXgXnrBPYS2gNlBAXRbDC++7kqjK2H7dR/FgCDtPvO1xfKpgEhJkGxAKYkxA=="],
 

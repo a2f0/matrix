@@ -19,6 +19,12 @@ export function object(value: unknown): Record<string, unknown> | undefined {
   return isObject(value) ? value : undefined;
 }
 
+/** The object entries of a list; anything else gives none. */
+export function records(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(object).filter(entry => entry !== undefined);
+}
+
 /** Parse JSON source that should hold an object; missing, malformed, or other JSON gives undefined. */
 export function parseObject(source: string | undefined): Record<string, unknown> | undefined {
   if (source === undefined) return undefined;

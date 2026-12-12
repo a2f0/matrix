@@ -16,6 +16,7 @@
     "audit": "bun src/index.ts audit",
     "health": "bun src/index.ts health",
     "teardown": "bun src/index.ts teardown",
+    "branches": "bun src/index.ts branches",
     "sweep": "bun src/index.ts sweep",
     "space": "agent-tool space",
     "artifacts": "agent-tool screenshots",
@@ -40,7 +41,7 @@
     "lint:branch-name": "agent-tool branch check"
   },
   "devDependencies": {
-    "@a2f0/agent-tool": "0.1.94",
+    "@a2f0/agent-tool": "0.1.98",
     "@biomejs/biome": "2.6.4",
     "@types/bun": "1.4.4",
     "knip": "6.44.1",

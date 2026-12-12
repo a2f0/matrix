@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, statfsSync, writeSync } from "node:fs";
 import path from "node:path";
 import { type AuditContext, audit, registryReleases, selectRules } from "./audit";
+import { parsePruneReport, type RemoteBranches, readPruneRun, summarizePrune } from "./branches";
 import { type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts } from "./checkouts";
 import { byName, listOwnerRepos, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
@@ -9,7 +10,7 @@ import { type GitTransport, inspectGitTransport } from "./gitTransport";
 import { assessHealth, type DefaultBranchHealth, type DiskSpace, markdownHealth, type ScreenshotLinks } from "./health";
 import { checkoutPath, cloneUrl, loadManifest, type Manifest, parseManifest, saveManifest, selectRepos } from "./manifest";
 import { count, parseOptions } from "./options";
-import { object } from "./packageJson";
+import { object, records } from "./packageJson";
 import { managedSkillNames, shadowingSkills } from "./personalSkills";
 import { type PushGateResult, strictFreshness } from "./pushGates";
 import { deployAll, secretsRoot } from "./secrets";
@@ -17,6 +18,7 @@ import { listSweeps } from "./sweepLedger";
 import { knownCauses, recordResolution, retro } from "./sweepRetro";
 import { markdownReport, parseUpdate, recordEntry, startSweep, sweepReport } from "./sweeps";
 import { type AgentToolTeardown, isAgentToolTeardown, teardownAll } from "./teardown";
+import { errorMessage } from "./text";
 
 export const ROOT = path.resolve(import.meta.dir, "..");
 
@@ -53,6 +55,11 @@ export const HELP = `Usage: matrix <command>
   teardown [repo...] [--apply]
                         What the workspace and each checkout still run (agent-tool teardown);
                         --apply stops recorded processes. Exits 1 while anything remains
+  branches [repo...] [--apply]
+                        Branches on GitHub that lead nowhere in the workspace's and each
+                        checkout's repository (agent-tool branch prune); --apply deletes those
+                        whose PR merged or closed at their tip, with no PR open and none merged
+                        into them
   --help
 
 Repos are owner/name or checkout name; none selects all. Output is JSON.
@@ -77,6 +84,8 @@ export interface Services {
   diskSpace(directory: string): DiskSpace;
   /** agent-tool's `teardown` for one repository, run with the workspace's pinned agent-tool. */
   teardown(root: string, directory: string, apply: boolean): AgentToolTeardown;
+  /** agent-tool's `branch prune` report for one checkout's repository on GitHub, run with the workspace's pinned agent-tool; --apply deletes. */
+  branchPrune(root: string, directory: string, apply: boolean): Record<string, unknown>;
   /** How this machine's Git and gh reach GitHub. */
   gitTransport(root: string): GitTransport;
   /** agent-tool's `deslop` over the given repositories, printing straight to the terminal; returns its exit status. */
@@ -137,12 +146,6 @@ function slowWork(kind: unknown): string {
   if (kind === "build") return "a build";
   if (kind === "test" || typeof kind !== "string") return "a test run";
   return `a ${kind}`;
-}
-
-/** The object entries of a report list. */
-function records(value: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(value)) return [];
-  return value.map(object).filter(entry => entry !== undefined);
 }
 
 /**
@@ -254,6 +257,27 @@ export function parseScreenshotLinks(stdout: string): ScreenshotLinks | undefine
   };
 }
 
+/** `branch prune`'s JSON report (see `readPruneRun`); callers check its shape. */
+function branchPrune(root: string, directory: string, apply: boolean): Record<string, unknown> {
+  const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "branch", "prune", ...(apply ? ["--apply"] : [])], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    // A stuck GitHub read must not hang health --remote, which previews each repository in turn; a
+    // scan takes seconds. --apply gets far longer, and a run stopped mid-way says to preview again.
+    timeout: apply ? 1_800_000 : 120_000,
+  });
+  return readPruneRun(result, apply);
+}
+
+/** A repository's branches for health; one that cannot be read is `unknown`, so it does not stop the report. */
+function remoteBranches(services: Services, root: string, target: { repo: string; path: string }): RemoteBranches {
+  try {
+    return parsePruneReport(target.repo, services.branchPrune(root, target.path, false), { checkout: path.relative(root, target.path) || "." });
+  } catch (error) {
+    return { repo: target.repo, status: "unknown", detail: errorMessage(error) };
+  }
+}
+
 function diskSpace(directory: string): DiskSpace {
   const stats = statfsSync(directory);
   return { free: stats.bavail * stats.bsize, total: stats.blocks * stats.bsize };
@@ -273,6 +297,7 @@ const SERVICES: Services = {
   baseHealth,
   diskSpace,
   teardown,
+  branchPrune,
   gitTransport: root => inspectGitTransport(root),
   deslop,
   stateMachines,
@@ -530,6 +555,7 @@ const COMMANDS = new Map<string, Handler>([
         ...(remote && {
           discovery: planDiscovery(manifest, services.listOwnerRepos(manifest.discover)),
           defaultBranches: manifest.repos.filter(repo => statusOf(repo).present).map(repo => services.baseHealth(root, repo, checkoutPath(root, repo))),
+          branches: workspaceTargets(root, manifest, []).map(target => remoteBranches(services, root, target)),
         }),
       });
       if (booleans.has("markdown")) services.write(markdownHealth(health));
@@ -597,6 +623,25 @@ const COMMANDS = new Map<string, Handler>([
       );
       output(result);
       return result.ok ? 0 : 1;
+    },
+  ],
+  [
+    "branches",
+    (args, { root, manifest, services, output }) => {
+      const { positional, booleans } = parseOptions(args, { apply: "boolean" }, "branches");
+      const targets = workspaceTargets(root, manifest, positional);
+      usage(targets.length > 0, "None of the named checkouts is present; run matrix sync first.");
+      const apply = booleans.has("apply");
+      const repos = targets.map(target => {
+        try {
+          return summarizePrune(target.repo, services.branchPrune(root, target.path, apply), apply);
+        } catch (error) {
+          return { repo: target.repo, error: errorMessage(error) };
+        }
+      });
+      const ok = repos.every(repo => !("error" in repo) && repo.failed.length === 0);
+      output({ ok, applied: apply, repos });
+      return ok ? 0 : 1;
     },
   ],
 ]);

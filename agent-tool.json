@@ -42,6 +42,7 @@
         "include": [
           "src/audit.ts",
           "src/auditCheckout.ts",
+          "src/branches.ts",
           "src/cycleGuards.ts",
           "src/discover.ts",
           "src/gitTransport.ts",

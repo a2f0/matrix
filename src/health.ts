@@ -1,9 +1,10 @@
 import type { Audit } from "./audit";
+import { branchesLine, branchSuggestions, type RemoteBranches } from "./branches";
 import { type CheckoutStatus, notReady, staleInstalls } from "./checkouts";
 import type { GitTransport } from "./gitTransport";
 import type { Recurrence, Retro } from "./sweepRetro";
 import { leftoverRepos, type Teardown } from "./teardown";
-import { plural } from "./text";
+import { list, plural } from "./text";
 
 /** Bytes available to this user, and the volume's size. */
 export interface DiskSpace {
@@ -52,6 +53,8 @@ export interface HealthInputs {
   readonly git?: GitTransport;
   /** Present only with --remote: each checkout's default-branch CI. */
   readonly defaultBranches?: DefaultBranchHealth[];
+  /** Present only with --remote: the workspace's and each checkout's branches on GitHub, from agent-tool's `branch prune` preview. */
+  readonly branches?: RemoteBranches[];
   /** Clones on this machine whose .screenshots does not link the shared store; absent when that could not be read. */
   readonly screenshots?: ScreenshotLinks;
   /** Personal skills named like a skill agent-tool manages here, which override that managed copy; `~/...` under the home directory. */
@@ -88,6 +91,8 @@ export interface Health {
     readonly red: Array<{ repo: string; detail: string }>;
     readonly unknown: Array<{ repo: string; detail: string }>;
   };
+  /** With --remote: branches on GitHub that lead nowhere, per repository. */
+  readonly branches?: RemoteBranches[];
   readonly screenshots?: ScreenshotLinks;
   readonly personalSkills?: string[];
   readonly sweeps: {
@@ -97,12 +102,8 @@ export interface Health {
     readonly resolved: Array<Pick<Recurrence, "kind" | "cause">>;
     readonly unfinished: Retro["unfinished"];
   };
-  /** Highest-leverage work first: disk space, leftover processes, Git transport, what agents load unreviewed, checkout state, new repositories, standards, then friction. */
+  /** Highest-leverage work first: disk space, leftover processes, Git transport, what agents load unreviewed, checkout state, new repositories, orphaned branches, standards, then friction. */
   readonly suggestions: string[];
-}
-
-function list(items: string[], limit = 4): string {
-  return items.length <= limit ? items.join(", ") : `${items.slice(0, limit).join(", ")}, and ${items.length - limit} more`;
 }
 
 function gib(bytes: number): string {
@@ -155,7 +156,7 @@ function screenshotSuggestions(links: ScreenshotLinks | undefined): string[] {
   return suggestions;
 }
 
-/** Suggestions about the checkouts themselves: their state, installs, screenshot links, and repositories discovery adds or loses. */
+/** Suggestions about the checkouts themselves: their state, installs, screenshot links, repositories discovery adds or loses, and branches left on GitHub. */
 function checkoutSuggestions(inputs: HealthInputs, notReadyList: Array<{ repo: string; reason: string }>, stale: string[]): string[] {
   const suggestions: string[] = [];
   for (const { repo, reason } of notReadyList) suggestions.push(`Inspect ${repo} before the next sweep: ${reason}.`);
@@ -165,6 +166,7 @@ function checkoutSuggestions(inputs: HealthInputs, notReadyList: Array<{ repo: s
   for (const repo of inputs.discovery?.added ?? []) suggestions.push(`Onboard ${repo}: \`bun run discover --apply\`, then the onboarding steps in AGENTS.md.`);
   for (const repo of inputs.discovery?.notDiscovered ?? [])
     suggestions.push(`Check ${repo}: it is managed, but discovery no longer finds it (renamed, archived, or no longer public?).`);
+  suggestions.push(...branchSuggestions(inputs.branches ?? []));
   return suggestions;
 }
 
@@ -223,6 +225,7 @@ export function assessHealth(inputs: HealthInputs): Health {
     ...(inputs.running && { running: { leftover, sessionShells: inputs.running.sessionShells, notes: inputs.running.notes } }),
     ...(inputs.git && { git: inputs.git }),
     ...(inputs.defaultBranches && { defaultBranches: groupDefaultBranches(inputs.defaultBranches) }),
+    ...(inputs.branches && { branches: inputs.branches }),
     ...(inputs.screenshots && { screenshots: inputs.screenshots }),
     ...(inputs.personalSkills && { personalSkills: inputs.personalSkills }),
     sweeps: {
@@ -304,7 +307,7 @@ function sweepsLine(sweeps: Health["sweeps"]): string {
 
 /** The report as Markdown, for a person, a scheduled run's message, or an issue. */
 export function markdownHealth(health: Health, at = new Date()): string {
-  const { checkouts, audit, discovery, disk, running, git, defaultBranches, screenshots, personalSkills, sweeps } = health;
+  const { checkouts, audit, discovery, disk, running, git, defaultBranches, branches, screenshots, personalSkills, sweeps } = health;
   const lines = [
     "# Matrix health",
     "",
@@ -317,6 +320,7 @@ export function markdownHealth(health: Health, at = new Date()): string {
     ...(running ? [runningLine(running)] : []),
     discoveryLine(discovery),
     defaultBranchesLine(defaultBranches),
+    branchesLine(branches),
     ...(screenshots ? [screenshotsLine(screenshots)] : []),
     ...(personalSkills ? [personalSkillsLine(personalSkills)] : []),
     sweepsLine(sweeps),

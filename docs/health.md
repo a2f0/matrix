@@ -3,8 +3,10 @@
 `bun run health` is where matrix proposes its own next work. It combines
 checkout `status`, the [checkout audit](audit.md), and
 [sweep retro](sweeps.md#retro) into one report with suggested next steps.
-`--remote` adds GitHub discovery, the audit's registry and GitHub rules, and
-each default branch's CI from `agent-tool repo base-health`.
+`--remote` adds GitHub discovery, the audit's registry and GitHub rules, each
+default branch's CI from `agent-tool repo base-health`, and the branches each
+repository has left on GitHub from `agent-tool branch prune`
+([below](#orphaned-branches)).
 
 ```sh
 bun run sync
@@ -20,10 +22,53 @@ personal skills that override agent-tool's managed copies
 ready, red default branches ([base freshness](tooling.md#base-freshness)),
 stale installs,
 clones not linked to the [screenshot store](artifacts.md),
-repositories to onboard or that discovery lost, failing audit rules, recurring
+repositories to onboard or that discovery lost, branches left on GitHub
+([below](#orphaned-branches)), failing audit rules, recurring
 sweep friction without a recorded resolution, unfinished sweep entries, and
 unmanaged checkout entries. JSON output has the same parts for agents;
 `--markdown` is for people.
+
+## Orphaned branches
+
+Sessions working in parallel sometimes make the same change, and the one that
+finishes second leaves a branch on GitHub, with or without a PR:
+[tearleads#3692](https://github.com/a2f0/tearleads/pull/3692) was closed
+unmerged, and its branch stayed until someone deleted it four days later.
+Merged PRs leave branches too, in repositories where GitHub does not delete
+them on merge.
+
+The session that finds its change superseded retires its own branch, pushed or
+not, with `agent-tool branch abandon <branch> <head> --body-file <reason>`,
+previewing it before adding `--apply`. It closes the open PR with the reason as
+its comment, deletes the branch on GitHub and in the checkout at exactly that
+head, and, when the checkout holds the branch, returns it to its default
+branch. The shared `ship-pr` skill says when, including which of two sessions
+that found each other's PR yields: the newer one. From the workspace, run it as
+`node_modules/.bin/agent-tool --repo checkouts/<name> branch abandon ...`,
+which works whatever agent-tool the checkout pins.
+
+`bun run branches [repo...]` runs agent-tool's `branch prune` for the
+workspace's repository and each checkout's, or only the named checkouts, and
+reports per repository what it would delete (`prune`), the branches holding
+commits on no PR (`unmerged`), and whether GitHub deletes merged branches
+itself (`deleteBranchOnMerge`). `--apply` deletes only branches where a PR at
+the tip merged or closed, none is open, and no PR ever merged into the branch;
+GitHub can restore each from its PR. Since it deletes branches whoever owns
+them, run `--apply` only when a request authorizes it, such as a sweep's
+cleanup step. It exits 1 when a repository cannot be read or a deletion fails.
+agent-tool's
+[workflows doc](https://github.com/a2f0/agent-tool/blob/main/docs/workflows.md#orphaned-branches)
+lists every reason a branch is kept.
+
+`health --remote` reads the same preview and, after onboarding and discovery,
+suggests deleting orphaned branches with `bun run branches <checkout...> --apply`
+(without names when the workspace's own repository has them), turning on
+GitHub's automatic deletion of merged branches where it is off and merged PRs'
+branches have built up (`gh repo edit <repo> --delete-branch-on-merge`), and
+settling branches that hold commits on no PR and whose tip commit is at least a
+week old. A recent tip is usually a session about to open its PR; an older one
+is usually abandoned work. Inspect such a branch, and abandon it once another
+change is known to have superseded it.
 
 ## GitHub over SSH
 
