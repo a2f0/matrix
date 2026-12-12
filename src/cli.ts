@@ -262,17 +262,17 @@ function branchPrune(root: string, directory: string, apply: boolean): Record<st
   const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "branch", "prune", ...(apply ? ["--apply"] : [])], {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
-    // A stuck GitHub read must not hang a preview, as health --remote runs; a large repository's scan
-    // takes well under this. --apply is not cut off, since stopping it would lose which deletions landed.
-    ...(apply ? {} : { timeout: 300_000 }),
+    // A stuck GitHub read must not hang health --remote, which previews each repository in turn; a
+    // scan takes seconds. --apply gets far longer, and a run stopped mid-way says to preview again.
+    timeout: apply ? 1_800_000 : 120_000,
   });
-  return readPruneRun(result);
+  return readPruneRun(result, apply);
 }
 
 /** A repository's branches for health; one that cannot be read is `unknown`, so it does not stop the report. */
 function remoteBranches(services: Services, root: string, target: { repo: string; path: string }): RemoteBranches {
   try {
-    return parsePruneReport(target.repo, services.branchPrune(root, target.path, false), undefined, path.relative(root, target.path) || ".");
+    return parsePruneReport(target.repo, services.branchPrune(root, target.path, false), { checkout: path.relative(root, target.path) || "." });
   } catch (error) {
     return { repo: target.repo, status: "unknown", detail: errorMessage(error) };
   }

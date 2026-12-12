@@ -55,14 +55,16 @@ itself (`deleteBranchOnMerge`). `--apply` deletes only branches where a PR at
 the tip merged or closed, none is open, and no PR ever merged into the branch;
 GitHub can restore each from its PR. Since it deletes branches whoever owns
 them, run `--apply` only when a request authorizes it, such as a sweep's
-cleanup step. It exits 1 when a repository cannot be read or a deletion fails. agent-tool's
+cleanup step. It exits 1 when a repository cannot be read or a deletion fails.
+agent-tool's
 [workflows doc](https://github.com/a2f0/agent-tool/blob/main/docs/workflows.md#orphaned-branches)
 lists every reason a branch is kept.
 
 `health --remote` reads the same preview and, after onboarding and discovery,
 suggests deleting orphaned branches with `bun run branches --apply`, turning on
 GitHub's automatic deletion of merged branches where it is off
-(`gh repo edit <repo> --delete-branch-on-merge`), and settling branches that
+(`gh repo edit <repo> --delete-branch-on-merge`; a repository that keeps it
+off on purpose sees that suggestion every run), and settling branches that
 hold commits on no PR and whose tip commit is at least a week old. A recent tip
 is usually a session about to open its PR; an older one is usually abandoned
 work. Inspect such a branch, and abandon it once another change is known to

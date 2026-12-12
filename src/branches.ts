@@ -39,7 +39,11 @@ function pruneReport(report: Record<string, unknown>): PruneReport | string {
  * `branch prune`'s preview (agent-tool 0.1.98), reduced to what health acts on; `repo` names it when
  * the report does not, and `checkout` is where its clone is.
  */
-export function parsePruneReport(repo: string, raw: Record<string, unknown>, now = new Date(), checkout?: string): RemoteBranches {
+export function parsePruneReport(
+  repo: string,
+  raw: Record<string, unknown>,
+  { now = new Date(), checkout }: { now?: Date; checkout?: string } = {},
+): RemoteBranches {
   const named = typeof raw.repo === "string" ? raw.repo : repo;
   const report = pruneReport(raw);
   if (typeof report === "string") return { repo: named, status: "unknown", detail: report };
@@ -136,9 +140,15 @@ export function summarizePrune(repo: string, raw: Record<string, unknown>, apply
  * `branch prune`'s report from one run: it exits 0, or 1 after a failed deletion with the same report.
  * Any other exit, a run that never started, or output that is not a JSON object is an error.
  */
-export function readPruneRun(run: { status: number | null; stdout: string; stderr: string; error?: Error }): Record<string, unknown> {
-  const last = (run.stderr || run.stdout).trim().split("\n").at(-1);
-  if (run.error) throw new Error(`agent-tool branch prune could not run: ${run.error.message}`);
+export function readPruneRun(run: { status: number | null; stdout: string; stderr: string; error?: Error }, apply = false): Record<string, unknown> {
+  // stdout holds the JSON report, so only stderr explains a failure.
+  const last = run.stderr.trim().split("\n").at(-1);
+  if (run.error)
+    throw new Error(
+      apply
+        ? `agent-tool branch prune --apply stopped (${run.error.message}); some deletions may have landed, so rerun the preview`
+        : `agent-tool branch prune could not run: ${run.error.message}`,
+    );
   if (run.status !== 0 && run.status !== 1) throw new Error(`agent-tool branch prune failed: ${last || `exit ${run.status}`}`);
   const report = parseObject(run.stdout);
   if (!report) throw new Error(last || `agent-tool branch prune exited ${run.status}`);

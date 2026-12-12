@@ -130,6 +130,8 @@ test("health reports findings without the network unless asked, and exits zero",
   expect(markdown).toContain("- Default branches: 1 green.");
   // The workspace's repository and the present checkout's.
   expect(markdown).toContain("- Branches: no orphaned branches.");
+  expect(markdown).toContain("Onboard a2f0/new: `bun run discover --apply`");
+  expect(markdown).toContain("- Git: GitHub over SSH through ssh.github.com:443, no HTTPS credential helper, gh on SSH.");
 
   // A preview that throws leaves that repository unread instead of stopping the report.
   const unreadable = fakeServices({
@@ -139,8 +141,6 @@ test("health reports findings without the network unless asked, and exits zero",
   });
   expect(main(["health", "--remote", "--markdown"], root, undefined, unreadable.services)).toBe(0);
   expect(unreadable.writes.join("")).toContain("- Branches: unread in workspace, a2f0/good.");
-  expect(markdown).toContain("Onboard a2f0/new: `bun run discover --apply`");
-  expect(markdown).toContain("- Git: GitHub over SSH through ssh.github.com:443, no HTTPS credential helper, gh on SSH.");
 });
 
 test("health suggests linking clones that miss the shared screenshot store, after stale installs", () => {

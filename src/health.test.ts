@@ -277,8 +277,7 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
         keep("feat/open", "open-pr", "2026-10-01T00:00:00Z"),
       ],
     },
-    now,
-    "checkouts/nc",
+    { now, checkout: "checkouts/nc" },
   );
   expect(nc).toEqual({
     repo: "a2f0/nc",
@@ -288,7 +287,7 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
     autoDelete: false,
     checkout: "checkouts/nc",
   });
-  const tidy = parsePruneReport("a2f0/tidy", { repo: "a2f0/tidy", deleteBranchOnMerge: true, prune: [{ name: "fix/c" }], keep: [] }, now);
+  const tidy = parsePruneReport("a2f0/tidy", { repo: "a2f0/tidy", deleteBranchOnMerge: true, prune: [{ name: "fix/c" }], keep: [] }, { now });
   expect(parsePruneReport("workspace", { error: "nope" })).toEqual({ repo: "workspace", status: "unknown", detail: "branch prune printed no report: nope" });
   const health = assessHealth({
     statuses: [status("a2f0/nc"), status("a2f0/tidy")],
