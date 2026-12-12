@@ -63,13 +63,12 @@ lists every reason a branch is kept.
 `health --remote` reads the same preview and, after onboarding and discovery,
 suggests deleting orphaned branches with `bun run branches <checkout...> --apply`
 (without names when the workspace's own repository has them), turning on
-GitHub's automatic deletion of merged branches where it is off
-(`gh repo edit <repo> --delete-branch-on-merge`; a repository that keeps it
-off on purpose sees that suggestion every run), and settling branches that
-hold commits on no PR and whose tip commit is at least a week old. A recent tip
-is usually a session about to open its PR; an older one is usually abandoned
-work. Inspect such a branch, and abandon it once another change is known to
-have superseded it.
+GitHub's automatic deletion of merged branches where it is off and such
+branches have built up (`gh repo edit <repo> --delete-branch-on-merge`), and
+settling branches that hold commits on no PR and whose tip commit is at least a
+week old. A recent tip is usually a session about to open its PR; an older one
+is usually abandoned work. Inspect such a branch, and abandon it once another
+change is known to have superseded it.
 
 ## GitHub over SSH
 

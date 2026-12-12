@@ -70,7 +70,8 @@ export function branchSuggestions(branches: RemoteBranches[]): string[] {
     suggestions.push(
       `Delete ${plural(total, "orphaned branch", "orphaned branches")} on GitHub in ${list(orphaned.map(branch => branch.repo))}: ${pruneCommand(orphaned)}; see docs/health.md#orphaned-branches.`,
     );
-  const manual = read.filter(branch => !branch.autoDelete).map(branch => branch.repo);
+  // Only where merged branches have built up: a repository that keeps the setting off and stays tidy is left alone.
+  const manual = orphaned.filter(branch => !branch.autoDelete).map(branch => branch.repo);
   if (manual.length > 0)
     suggestions.push(
       `Let GitHub delete merged branches in ${list(manual)}: \`gh repo edit <repo> --delete-branch-on-merge\`; see docs/health.md#orphaned-branches.`,
@@ -159,9 +160,15 @@ export function summarizePrune(repo: string, raw: Record<string, unknown>, apply
 
 type PruneRun = { status: number | null; signal?: NodeJS.Signals | null; stdout: string; stderr: string; error?: Error };
 
-/** Why a run gave no report; stdout holds the JSON report, so only stderr explains a failure. */
+/** What a run said about its failure: the last line of stderr, or an error object it printed on stdout. */
+function explanation(run: PruneRun): string | undefined {
+  const printed = parseObject(run.stdout)?.error;
+  return run.stderr.trim().split("\n").at(-1) || (typeof printed === "string" ? printed : undefined);
+}
+
+/** Why a run gave no report. */
 function pruneRunFailure(run: PruneRun, apply: boolean, exitedNormally: boolean): string {
-  const last = run.stderr.trim().split("\n").at(-1);
+  const last = explanation(run);
   if (exitedNormally && !apply) return `agent-tool branch prune printed no report${last ? `: ${last}` : ""}`;
   const cause = run.error?.message ?? (run.signal ? `signal ${run.signal}` : last || `exit ${run.status}`);
   if (apply) return `agent-tool branch prune --apply stopped (${cause}); some deletions may have landed, so rerun the preview`;
@@ -178,6 +185,9 @@ export function readPruneRun(run: PruneRun, apply = false): Record<string, unkno
   const report = exitedNormally ? parseObject(run.stdout) : undefined;
   if (!report) throw new Error(pruneRunFailure(run, apply, exitedNormally));
   const failed = records(report.results).some(result => result.outcome === "failed");
-  if (run.status === 1 && !failed) throw new Error("agent-tool branch prune --apply exited 1 without naming a failed deletion; rerun the preview");
+  if (run.status === 1 && !failed)
+    throw new Error(
+      `agent-tool branch prune --apply exited 1 without naming a failed deletion${typeof report.error === "string" ? ` (${report.error})` : ""}; rerun the preview`,
+    );
   return report;
 }

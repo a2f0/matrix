@@ -32,6 +32,11 @@ test("readPruneRun accepts a preview after exit 0, an --apply report after 0 or 
   expect(run(null, "", { error: new Error("spawnSync agent-tool ETIMEDOUT") })).toThrow(
     "agent-tool branch prune could not run: spawnSync agent-tool ETIMEDOUT",
   );
+  // An error object on stdout explains a failed run.
+  expect(run(1, JSON.stringify({ error: "Could not resolve to a Repository" }))).toThrow("agent-tool branch prune failed: Could not resolve to a Repository");
+  expect(run(1, JSON.stringify({ error: "Could not resolve to a Repository" }), { apply: true })).toThrow(
+    "exited 1 without naming a failed deletion (Could not resolve to a Repository)",
+  );
   // An --apply exit 1 must name the deletion that failed.
   expect(run(1, JSON.stringify({ ...REPORT, applied: true, results: [{ name: "feat/a", outcome: "deleted" }] }), { apply: true })).toThrow(
     "exited 1 without naming a failed deletion",

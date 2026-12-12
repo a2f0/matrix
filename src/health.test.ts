@@ -316,6 +316,9 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
   expect(assessHealth({ statuses: [], unmanaged: [], audit: cleanAudit, retro: quietRetro, branches: [workspace, tidy] }).suggestions).toContain(
     "Delete 2 orphaned branches on GitHub in a2f0/matrix, a2f0/tidy: `bun run branches --apply`, which prunes every repository, the workspace's included; see docs/health.md#orphaned-branches.",
   );
+  // A repository that keeps automatic deletion off but has nothing piled up is left alone.
+  const quiet = parsePruneReport("a2f0/quiet", { repo: "a2f0/quiet", deleteBranchOnMerge: false, prune: [], keep: [] }, { now });
+  expect(assessHealth({ statuses: [], unmanaged: [], audit: cleanAudit, retro: quietRetro, branches: [quiet] }).suggestions).toEqual([]);
   // With no repository read, nothing is called clean.
   const unread = assessHealth({
     statuses: [],
