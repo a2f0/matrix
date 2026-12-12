@@ -1,4 +1,4 @@
-import { object } from "./packageJson";
+import { parseObject, records } from "./packageJson";
 import { list, plural } from "./text";
 
 /**
@@ -22,12 +22,10 @@ export type RemoteBranches =
       readonly orphaned: string[];
       readonly stale: Array<{ readonly name: string; readonly days: number }>;
       readonly autoDelete: boolean;
+      /** Where its clone is, relative to the workspace, for commands health suggests. */
+      readonly checkout?: string;
     }
   | { readonly repo: string; readonly status: "unknown"; readonly detail: string };
-
-function entries(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value) ? value.map(object).filter(entry => entry !== undefined) : [];
-}
 
 type PruneReport = Record<string, unknown> & { prune: unknown[]; keep: unknown[]; deleteBranchOnMerge: boolean };
 
@@ -37,18 +35,21 @@ function pruneReport(report: Record<string, unknown>): PruneReport | string {
   return `branch prune printed no report${typeof report.error === "string" ? `: ${report.error}` : ""}`;
 }
 
-/** `branch prune`'s preview (agent-tool 0.1.98), reduced to what health acts on; `repo` names it when the report does not. */
-export function parsePruneReport(repo: string, raw: Record<string, unknown>, now = new Date()): RemoteBranches {
+/**
+ * `branch prune`'s preview (agent-tool 0.1.98), reduced to what health acts on; `repo` names it when
+ * the report does not, and `checkout` is where its clone is.
+ */
+export function parsePruneReport(repo: string, raw: Record<string, unknown>, now = new Date(), checkout?: string): RemoteBranches {
   const named = typeof raw.repo === "string" ? raw.repo : repo;
   const report = pruneReport(raw);
   if (typeof report === "string") return { repo: named, status: "unknown", detail: report };
-  const orphaned = entries(report.prune).flatMap(branch => (typeof branch.name === "string" ? [branch.name] : []));
-  const stale = entries(report.keep).flatMap(branch => {
+  const orphaned = records(report.prune).flatMap(branch => (typeof branch.name === "string" ? [branch.name] : []));
+  const stale = records(report.keep).flatMap(branch => {
     if (branch.reason !== "unmerged" || typeof branch.name !== "string" || typeof branch.committedDate !== "string") return [];
     const days = Math.floor((now.getTime() - Date.parse(branch.committedDate)) / DAY_MS);
     return Number.isFinite(days) && days >= STALE_BRANCH_DAYS ? [{ name: branch.name, days }] : [];
   });
-  return { repo: named, status: "read", orphaned, stale, autoDelete: report.deleteBranchOnMerge };
+  return { repo: named, status: "read", orphaned, stale, autoDelete: report.deleteBranchOnMerge, ...(checkout && { checkout }) };
 }
 
 /**
@@ -73,9 +74,9 @@ export function branchSuggestions(branches: RemoteBranches[]): string[] {
   for (const branch of read.filter(entry => entry.stale.length > 0))
     suggestions.push(
       `Settle ${plural(branch.stale.length, "branch", "branches")} in ${branch.repo} holding commits on no PR (${list(
-        branch.stale.map(stale => `${stale.name}, ${stale.days} days`),
+        branch.stale.map(stale => `${stale.name}, tip ${stale.days} days old`),
         3,
-      )}): abandon superseded work with \`node_modules/.bin/agent-tool --repo checkouts/<name> branch abandon\`; see docs/health.md#orphaned-branches.`,
+      )}): abandon superseded work with \`node_modules/.bin/agent-tool --repo ${branch.checkout ?? "<checkout>"} branch abandon\`; see docs/health.md#orphaned-branches.`,
     );
   for (const branch of branches) if (branch.status === "unknown") suggestions.push(`Check ${branch.repo}'s branches by hand: ${branch.detail}.`);
   return suggestions;
@@ -89,11 +90,12 @@ export function branchesLine(branches: RemoteBranches[] | undefined): string {
   const stale = read.reduce((sum, branch) => sum + branch.stale.length, 0);
   const unknown = branches.filter(branch => branch.status === "unknown").map(branch => branch.repo);
   const parts = [
-    orphaned === 0 ? "no orphaned branches" : `${plural(orphaned, "orphaned branch", "orphaned branches")}`,
+    // With nothing read there is nothing to call clean.
+    ...(read.length === 0 ? [] : [orphaned === 0 ? "no orphaned branches" : plural(orphaned, "orphaned branch", "orphaned branches")]),
     ...(stale > 0 ? [`${stale} stale without a PR`] : []),
     ...(unknown.length > 0 ? [`unread in ${list(unknown)}`] : []),
   ];
-  return `- Branches: ${parts.join(", ")}.`;
+  return `- Branches: ${parts.length > 0 ? parts.join(", ") : "no repositories checked"}.`;
 }
 
 /**
@@ -110,17 +112,35 @@ export interface PruneSummary {
   readonly failed: string[];
 }
 
-/** Summarize one repository's `branch prune` run; a report without its preview fields is an error, not an empty repository. */
-export function summarizePrune(repo: string, raw: Record<string, unknown>): PruneSummary {
+/**
+ * Summarize one repository's `branch prune` run. A report without its preview fields is an error, not
+ * an empty repository, and so is an --apply run that reports no results.
+ */
+export function summarizePrune(repo: string, raw: Record<string, unknown>, apply = false): PruneSummary {
   const report = pruneReport(raw);
   if (typeof report === "string") throw new Error(report);
-  const results = Array.isArray(report.results) ? entries(report.results) : undefined;
+  if (apply && (report.applied !== true || !Array.isArray(report.results)))
+    throw new Error("branch prune --apply printed no results; check the repository, since some branches may be gone");
+  const results = Array.isArray(report.results) ? records(report.results) : undefined;
   return {
     repo: typeof report.repo === "string" ? report.repo : repo,
     deleteBranchOnMerge: report.deleteBranchOnMerge,
-    prune: entries(report.prune),
-    unmerged: entries(report.keep).filter(branch => branch.reason === "unmerged"),
+    prune: records(report.prune),
+    unmerged: records(report.keep).filter(branch => branch.reason === "unmerged"),
     ...(results && { results }),
     failed: (results ?? []).flatMap(result => (result.outcome === "failed" && typeof result.name === "string" ? [result.name] : [])),
   };
+}
+
+/**
+ * `branch prune`'s report from one run: it exits 0, or 1 after a failed deletion with the same report.
+ * Any other exit, a run that never started, or output that is not a JSON object is an error.
+ */
+export function readPruneRun(run: { status: number | null; stdout: string; stderr: string; error?: Error }): Record<string, unknown> {
+  const last = (run.stderr || run.stdout).trim().split("\n").at(-1);
+  if (run.error) throw new Error(`agent-tool branch prune could not run: ${run.error.message}`);
+  if (run.status !== 0 && run.status !== 1) throw new Error(`agent-tool branch prune failed: ${last || `exit ${run.status}`}`);
+  const report = parseObject(run.stdout);
+  if (!report) throw new Error(last || `agent-tool branch prune exited ${run.status}`);
+  return report;
 }

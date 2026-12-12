@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, statfsSync, writeSync } from "node:fs";
 import path from "node:path";
 import { type AuditContext, audit, registryReleases, selectRules } from "./audit";
-import { parsePruneReport, type RemoteBranches, summarizePrune } from "./branches";
+import { parsePruneReport, type RemoteBranches, readPruneRun, summarizePrune } from "./branches";
 import { type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts } from "./checkouts";
 import { byName, listOwnerRepos, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
@@ -10,7 +10,7 @@ import { type GitTransport, inspectGitTransport } from "./gitTransport";
 import { assessHealth, type DefaultBranchHealth, type DiskSpace, markdownHealth, type ScreenshotLinks } from "./health";
 import { checkoutPath, cloneUrl, loadManifest, type Manifest, parseManifest, saveManifest, selectRepos } from "./manifest";
 import { count, parseOptions } from "./options";
-import { object } from "./packageJson";
+import { object, records } from "./packageJson";
 import { managedSkillNames, shadowingSkills } from "./personalSkills";
 import { type PushGateResult, strictFreshness } from "./pushGates";
 import { deployAll, secretsRoot } from "./secrets";
@@ -148,12 +148,6 @@ function slowWork(kind: unknown): string {
   return `a ${kind}`;
 }
 
-/** The object entries of a report list. */
-function records(value: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(value)) return [];
-  return value.map(object).filter(entry => entry !== undefined);
-}
-
 /**
  * `push-gate check`'s report (agent-tool 0.1.58 and later): a checkout with
  * neither a tracked hook nor a `pushGate` section has no gate; otherwise
@@ -263,31 +257,22 @@ export function parseScreenshotLinks(stdout: string): ScreenshotLinks | undefine
   };
 }
 
-/** `branch prune`'s JSON report; it exits 1 after a failed deletion with the same report, and callers check its shape. */
+/** `branch prune`'s JSON report (see `readPruneRun`); callers check its shape. */
 function branchPrune(root: string, directory: string, apply: boolean): Record<string, unknown> {
   const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "branch", "prune", ...(apply ? ["--apply"] : [])], {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
-    // A stuck GitHub read must not hang health --remote; a large repository's scan takes well under this.
-    timeout: 300_000,
+    // A stuck GitHub read must not hang a preview, as health --remote runs; a large repository's scan
+    // takes well under this. --apply is not cut off, since stopping it would lose which deletions landed.
+    ...(apply ? {} : { timeout: 300_000 }),
   });
-  if (result.error) throw new Error(`agent-tool branch prune could not run: ${result.error.message}`);
-  if (result.status !== 0 && result.status !== 1)
-    throw new Error(`agent-tool branch prune failed: ${(result.stderr || result.stdout).trim().split("\n").at(-1) || `exit ${result.status}`}`);
-  let report: Record<string, unknown> | undefined;
-  try {
-    report = object(JSON.parse(result.stdout));
-  } catch {
-    report = undefined;
-  }
-  if (!report) throw new Error((result.stderr || result.stdout).trim().split("\n").at(-1) || `agent-tool branch prune exited ${result.status}`);
-  return report;
+  return readPruneRun(result);
 }
 
 /** A repository's branches for health; one that cannot be read is `unknown`, so it does not stop the report. */
 function remoteBranches(services: Services, root: string, target: { repo: string; path: string }): RemoteBranches {
   try {
-    return parsePruneReport(target.repo, services.branchPrune(root, target.path, false));
+    return parsePruneReport(target.repo, services.branchPrune(root, target.path, false), undefined, path.relative(root, target.path) || ".");
   } catch (error) {
     return { repo: target.repo, status: "unknown", detail: errorMessage(error) };
   }
@@ -649,7 +634,7 @@ const COMMANDS = new Map<string, Handler>([
       const apply = booleans.has("apply");
       const repos = targets.map(target => {
         try {
-          return summarizePrune(target.repo, services.branchPrune(root, target.path, apply));
+          return summarizePrune(target.repo, services.branchPrune(root, target.path, apply), apply);
         } catch (error) {
           return { repo: target.repo, error: errorMessage(error) };
         }

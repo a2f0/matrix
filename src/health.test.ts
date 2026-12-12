@@ -278,8 +278,16 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
       ],
     },
     now,
+    "checkouts/nc",
   );
-  expect(nc).toEqual({ repo: "a2f0/nc", status: "read", orphaned: ["feat/a", "feat/b"], stale: [{ name: "feat/old", days: 23 }], autoDelete: false });
+  expect(nc).toEqual({
+    repo: "a2f0/nc",
+    status: "read",
+    orphaned: ["feat/a", "feat/b"],
+    stale: [{ name: "feat/old", days: 23 }],
+    autoDelete: false,
+    checkout: "checkouts/nc",
+  });
   const tidy = parsePruneReport("a2f0/tidy", { repo: "a2f0/tidy", deleteBranchOnMerge: true, prune: [{ name: "fix/c" }], keep: [] }, now);
   expect(parsePruneReport("workspace", { error: "nope" })).toEqual({ repo: "workspace", status: "unknown", detail: "branch prune printed no report: nope" });
   const health = assessHealth({
@@ -292,8 +300,17 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
   expect(health.suggestions).toEqual([
     "Delete 3 orphaned branches on GitHub in a2f0/nc, a2f0/tidy: `bun run branches --apply`; see docs/health.md#orphaned-branches.",
     "Let GitHub delete merged branches in a2f0/nc: `gh repo edit <repo> --delete-branch-on-merge`; see docs/health.md#orphaned-branches.",
-    "Settle 1 branch in a2f0/nc holding commits on no PR (feat/old, 23 days): abandon superseded work with `node_modules/.bin/agent-tool --repo checkouts/<name> branch abandon`; see docs/health.md#orphaned-branches.",
+    "Settle 1 branch in a2f0/nc holding commits on no PR (feat/old, tip 23 days old): abandon superseded work with `node_modules/.bin/agent-tool --repo checkouts/nc branch abandon`; see docs/health.md#orphaned-branches.",
     "Check a2f0/odd's branches by hand: gh: HTTP 502.",
   ]);
   expect(markdownHealth(health)).toContain("- Branches: 3 orphaned branches, 1 stale without a PR, unread in a2f0/odd.");
+  // With no repository read, nothing is called clean.
+  const unread = assessHealth({
+    statuses: [],
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+    branches: [{ repo: "a2f0/odd", status: "unknown", detail: "gh: HTTP 502" }],
+  });
+  expect(markdownHealth(unread)).toContain("- Branches: unread in a2f0/odd.");
 });

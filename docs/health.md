@@ -63,10 +63,10 @@ lists every reason a branch is kept.
 suggests deleting orphaned branches with `bun run branches --apply`, turning on
 GitHub's automatic deletion of merged branches where it is off
 (`gh repo edit <repo> --delete-branch-on-merge`), and settling branches that
-have held commits on no PR for at least a week. A fresh push is usually a
-session about to open its PR; an older one is usually abandoned work. Inspect
-such a branch, and abandon it once another change is known to have superseded
-it.
+hold commits on no PR and whose tip commit is at least a week old. A recent tip
+is usually a session about to open its PR; an older one is usually abandoned
+work. Inspect such a branch, and abandon it once another change is known to
+have superseded it.
 
 ## GitHub over SSH
 
