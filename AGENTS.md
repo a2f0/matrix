@@ -293,8 +293,8 @@ directories can make delegated agents stop for permission prompts.
    its checkout path and these rules; do not edit a delegated checkout yourself.
    Run at most four at a time, and at most two heavy suites
    ([scheduling](docs/sweeps.md#scheduling)): concurrent validation saturates
-   the machine and causes timing failures. A delegate whose change another
-   session already made abandons its branch
+   the machine and causes timing failures. A delegate beaten to its change by
+   an older PR abandons its branch
    ([orphaned branches](docs/health.md#orphaned-branches)) and records the
    checkout `unchanged`, naming that PR.
    Record each repository in the ledger as its state changes with

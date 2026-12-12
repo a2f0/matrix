@@ -25,6 +25,7 @@ test("readPruneRun accepts a preview after exit 0, an --apply report after 0 or 
     "agent-tool branch prune failed: Could not read the repository's default branch.",
   );
   expect(run(1, "")).toThrow("agent-tool branch prune failed: exit 1");
+  expect(run(0, "Usage: agent-tool ...")).toThrow("agent-tool branch prune printed no report");
   expect(run(2, JSON.stringify(REPORT), { stderr: "error: unknown command" })).toThrow("agent-tool branch prune failed: error: unknown command");
   // Only stderr explains a failure; stdout's JSON would end in a brace.
   expect(run(2, JSON.stringify(REPORT, null, 2))).toThrow("agent-tool branch prune failed: exit 2");
@@ -48,4 +49,7 @@ test("summarizePrune refuses an --apply run without results and counts unreporte
   expect(summarizePrune("a2f0/nc", { ...REPORT, prune: [], applied: true, results: [] }, true)).toMatchObject({ prune: [], failed: [] });
   // A branch listed for deletion with no outcome was not deleted.
   expect(summarizePrune("a2f0/nc", { ...REPORT, applied: true, results: [] }, true).failed).toEqual(["feat/a"]);
+  // A branch that moved or vanished meanwhile is kept or gone on purpose; an outcome agent-tool does not define is not.
+  const outcomes = (outcome: string) => summarizePrune("a2f0/nc", { ...REPORT, applied: true, results: [{ name: "feat/a", outcome }] }, true).failed;
+  expect([outcomes("moved"), outcomes("absent"), outcomes("skipped")]).toEqual([[], [], ["feat/a"]]);
 });
