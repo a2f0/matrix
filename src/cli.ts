@@ -58,7 +58,8 @@ export const HELP = `Usage: matrix <command>
   branches [repo...] [--apply]
                         Branches on GitHub that lead nowhere in the workspace's and each
                         checkout's repository (agent-tool branch prune); --apply deletes those
-                        whose PR merged or closed at their tip or that hold nothing unmerged
+                        whose PR merged or closed at their tip, with no PR open and none merged
+                        into them
   --help
 
 Repos are owner/name or checkout name; none selects all. Output is JSON.
@@ -262,13 +263,15 @@ export function parseScreenshotLinks(stdout: string): ScreenshotLinks | undefine
   };
 }
 
-/** `branch prune`'s JSON report; it exits 1 after a failed deletion with the same report, so only its absence is an error. */
+/** `branch prune`'s JSON report; it exits 1 after a failed deletion with the same report, and callers check its shape. */
 function branchPrune(root: string, directory: string, apply: boolean): Record<string, unknown> {
   const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "branch", "prune", ...(apply ? ["--apply"] : [])], {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) throw new Error(`agent-tool branch prune could not run: ${result.error.message}`);
+  if (result.status !== 0 && result.status !== 1)
+    throw new Error(`agent-tool branch prune failed: ${(result.stderr || result.stdout).trim().split("\n").at(-1) || `exit ${result.status}`}`);
   let report: Record<string, unknown> | undefined;
   try {
     report = object(JSON.parse(result.stdout));

@@ -577,4 +577,11 @@ test("branches previews or prunes each repository's branches on GitHub, and fail
   expect(JSON.parse(unreadable.writes.join(""))).toEqual({ ok: false, applied: false, repos: [{ repo: "a2f0/good", error: "gh: HTTP 502" }] });
   expect(() => main(["branches", "missing"], root, undefined, services)).toThrow("None of the named checkouts is present");
   expect(() => main(["branches", "--force"], root, undefined, services)).toThrow("Unknown branches option '--force'.");
+  // A report without its preview fields, such as an error object, is a repository that was not read.
+  writes.length = 0;
+  expect(main(["branches", "good"], root, undefined, { ...services, branchPrune: () => ({ error: "Could not resolve to a Repository" }) })).toBe(1);
+  expect(JSON.parse(writes.join(""))).toMatchObject({
+    ok: false,
+    repos: [{ repo: "a2f0/good", error: "branch prune printed no report: Could not resolve to a Repository" }],
+  });
 });

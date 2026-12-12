@@ -296,7 +296,7 @@ directories can make delegated agents stop for permission prompts.
    the machine and causes timing failures. A delegate whose change another
    session already made abandons its branch
    ([orphaned branches](docs/health.md#orphaned-branches)) and records the
-   checkout `unchanged`, naming the superseding PR.
+   checkout `unchanged`, naming that PR.
    Record each repository in the ledger as its state changes with
    `bun run sweep record <branch> <repo>`: status, commits, PR, validation,
    reviewer and verdict, publish or deploy, cleanup, or the reason it was
@@ -316,8 +316,8 @@ directories can make delegated agents stop for permission prompts.
    after shipping, keeping standing checkouts (`<repo>`, `<repo>2`, ..., and
    `checkouts/<name>`; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
    Reinstall documented dependencies and hooks after returning to the default
-   branch. Then `bun run branches --apply` prunes what closed PRs left on
-   GitHub.
+   branch. Then `bun run branches <repo...> --apply` prunes what the sweep's
+   PRs left on GitHub.
 9. Before the final report, run `bun run sweep retro`. Give each recurring
    cause a resolution in the repository that owns it: a fix, guidance, or a
    recorded decision, shipped as its own PR or listed as a follow-up in the

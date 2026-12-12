@@ -102,7 +102,10 @@ export interface PruneSummary {
   readonly failed: string[];
 }
 
+/** Summarize one repository's `branch prune` run; a report without its preview fields is an error, not an empty repository. */
 export function summarizePrune(repo: string, report: Record<string, unknown>): PruneSummary {
+  if (!Array.isArray(report.prune) || !Array.isArray(report.keep) || typeof report.deleteBranchOnMerge !== "boolean")
+    throw new Error(`branch prune printed no report${typeof report.error === "string" ? `: ${report.error}` : ""}`);
   const results = Array.isArray(report.results) ? entries(report.results) : undefined;
   return {
     repo: typeof report.repo === "string" ? report.repo : repo,
