@@ -29,6 +29,10 @@ test("readPruneRun accepts a preview after exit 0, an --apply report after 0 or 
   expect(run(2, JSON.stringify(REPORT), { stderr: "error: unknown command" })).toThrow("agent-tool branch prune failed: error: unknown command");
   // Only stderr explains a failure; stdout's JSON would end in a brace.
   expect(run(2, JSON.stringify(REPORT, null, 2))).toThrow("agent-tool branch prune failed: exit 2");
+  // A run that never started has no output, only its error.
+  expect(() => readPruneRun({ status: null, stdout: null, stderr: null, error: new Error("spawnSync agent-tool ENOENT") })).toThrow(
+    "agent-tool branch prune could not run: spawnSync agent-tool ENOENT",
+  );
   expect(run(null, "", { error: new Error("spawnSync agent-tool ETIMEDOUT") })).toThrow(
     "agent-tool branch prune could not run: spawnSync agent-tool ETIMEDOUT",
   );

@@ -10,7 +10,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * What agent-tool's `branch prune` preview says about one repository's
- * branches on GitHub: the `orphaned` ones its --apply deletes, `stale` ones
+ * branches on GitHub: the `orphaned` ones its --apply deletes, how many of
+ * those a merged PR left (`merged`; the rest a closed one), `stale` ones
  * with commits on no PR for at least STALE_BRANCH_DAYS, which their owner must
  * judge, and whether GitHub deletes a merged PR's branch itself. `unknown`
  * says why the preview could not be read.
@@ -20,6 +21,7 @@ export type RemoteBranches =
       readonly repo: string;
       readonly status: "read";
       readonly orphaned: string[];
+      readonly merged: number;
       readonly stale: Array<{ readonly name: string; readonly days: number }>;
       readonly autoDelete: boolean;
       /** Where its clone is, relative to the workspace, for commands health suggests. */
@@ -53,7 +55,8 @@ export function parsePruneReport(
     const days = Math.floor((now.getTime() - Date.parse(branch.committedDate)) / DAY_MS);
     return Number.isFinite(days) && days >= STALE_BRANCH_DAYS ? [{ name: branch.name, days }] : [];
   });
-  return { repo: named, status: "read", orphaned, stale, autoDelete: report.deleteBranchOnMerge, ...(checkout && { checkout }) };
+  const merged = records(report.prune).filter(branch => branch.reason === "merged").length;
+  return { repo: named, status: "read", orphaned, merged, stale, autoDelete: report.deleteBranchOnMerge, ...(checkout && { checkout }) };
 }
 
 /**
@@ -70,11 +73,12 @@ export function branchSuggestions(branches: RemoteBranches[]): string[] {
     suggestions.push(
       `Delete ${plural(total, "orphaned branch", "orphaned branches")} on GitHub in ${list(orphaned.map(branch => branch.repo))}: ${pruneCommand(orphaned)}; see docs/health.md#orphaned-branches.`,
     );
-  // Only where merged branches have built up: a repository that keeps the setting off and stays tidy is left alone.
-  const manual = orphaned.filter(branch => !branch.autoDelete).map(branch => branch.repo);
+  // Only where merged PRs' branches have built up: the setting does nothing for a closed PR's branch,
+  // and a repository that keeps it off and stays tidy is left alone.
+  const manual = read.filter(branch => !branch.autoDelete && branch.merged > 0).map(branch => branch.repo);
   if (manual.length > 0)
     suggestions.push(
-      `Let GitHub delete merged branches in ${list(manual)}: \`gh repo edit <repo> --delete-branch-on-merge\`; see docs/health.md#orphaned-branches.`,
+      `Let GitHub delete merged branches: ${manual.map(repo => `\`gh repo edit ${repo} --delete-branch-on-merge\``).join(", ")}; see docs/health.md#orphaned-branches.`,
     );
   for (const branch of read.filter(entry => entry.stale.length > 0))
     suggestions.push(
@@ -158,12 +162,13 @@ export function summarizePrune(repo: string, raw: Record<string, unknown>, apply
   };
 }
 
-type PruneRun = { status: number | null; signal?: NodeJS.Signals | null; stdout: string; stderr: string; error?: Error };
+/** A finished `spawnSync`; one that never started has no output at all. */
+type PruneRun = { status: number | null; signal?: NodeJS.Signals | null; stdout: string | null; stderr: string | null; error?: Error };
 
 /** What a run said about its failure: the last line of stderr, or an error object it printed on stdout. */
 function explanation(run: PruneRun): string | undefined {
-  const printed = parseObject(run.stdout)?.error;
-  return run.stderr.trim().split("\n").at(-1) || (typeof printed === "string" ? printed : undefined);
+  const printed = parseObject(run.stdout ?? undefined)?.error;
+  return run.stderr?.trim().split("\n").at(-1) || (typeof printed === "string" ? printed : undefined);
 }
 
 /** Why a run gave no report. */
@@ -182,7 +187,7 @@ function pruneRunFailure(run: PruneRun, apply: boolean, exitedNormally: boolean)
 export function readPruneRun(run: PruneRun, apply = false): Record<string, unknown> {
   // A preview exits 1 only on an error; with --apply, 1 means a deletion failed and the report says which.
   const exitedNormally = !run.error && (run.status === 0 || (apply && run.status === 1));
-  const report = exitedNormally ? parseObject(run.stdout) : undefined;
+  const report = exitedNormally ? parseObject(run.stdout ?? undefined) : undefined;
   if (!report) throw new Error(pruneRunFailure(run, apply, exitedNormally));
   const failed = records(report.results).some(result => result.outcome === "failed");
   if (run.status === 1 && !failed)

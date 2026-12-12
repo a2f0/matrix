@@ -268,7 +268,10 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
     {
       repo: "a2f0/nc",
       deleteBranchOnMerge: false,
-      prune: [{ name: "feat/a" }, { name: "feat/b" }],
+      prune: [
+        { name: "feat/a", reason: "merged" },
+        { name: "feat/b", reason: "closed" },
+      ],
       keep: [
         keep("main", "default", "2026-12-11T00:00:00Z"),
         // A fresh push is a session about to open its PR; only older work is stale.
@@ -283,6 +286,7 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
     repo: "a2f0/nc",
     status: "read",
     orphaned: ["feat/a", "feat/b"],
+    merged: 1,
     stale: [{ name: "feat/old", days: 23 }],
     autoDelete: false,
     checkout: "checkouts/nc",
@@ -302,7 +306,7 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
   });
   expect(health.suggestions).toEqual([
     "Delete 3 orphaned branches on GitHub in a2f0/nc, a2f0/tidy: `bun run branches nc tidy --apply`; see docs/health.md#orphaned-branches.",
-    "Let GitHub delete merged branches in a2f0/nc: `gh repo edit <repo> --delete-branch-on-merge`; see docs/health.md#orphaned-branches.",
+    "Let GitHub delete merged branches: `gh repo edit a2f0/nc --delete-branch-on-merge`; see docs/health.md#orphaned-branches.",
     "Settle 1 branch in a2f0/nc holding commits on no PR (feat/old, tip 23 days old): abandon superseded work with `node_modules/.bin/agent-tool --repo checkouts/nc branch abandon <branch> <head> --body-file <file>`, then again with `--apply`; see docs/health.md#orphaned-branches.",
     "Check a2f0/odd's branches by hand: gh: HTTP 502.",
   ]);
@@ -315,6 +319,15 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
   );
   expect(assessHealth({ statuses: [], unmanaged: [], audit: cleanAudit, retro: quietRetro, branches: [workspace, tidy] }).suggestions).toContain(
     "Delete 2 orphaned branches on GitHub in a2f0/matrix, a2f0/tidy: `bun run branches --apply`, which prunes every repository, the workspace's included; see docs/health.md#orphaned-branches.",
+  );
+  // Automatic deletion does nothing for a closed PR's branch, so only merged leftovers suggest it.
+  const closedOnly = parsePruneReport(
+    "a2f0/closed",
+    { repo: "a2f0/closed", deleteBranchOnMerge: false, prune: [{ name: "fix/x", reason: "closed" }], keep: [] },
+    { now },
+  );
+  expect(assessHealth({ statuses: [], unmanaged: [], audit: cleanAudit, retro: quietRetro, branches: [closedOnly] }).suggestions).not.toContainEqual(
+    expect.stringContaining("delete-branch-on-merge"),
   );
   // A repository that keeps automatic deletion off but has nothing piled up is left alone.
   const quiet = parsePruneReport("a2f0/quiet", { repo: "a2f0/quiet", deleteBranchOnMerge: false, prune: [], keep: [] }, { now });
