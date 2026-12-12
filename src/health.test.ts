@@ -297,9 +297,9 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
     branches: [nc, tidy, { repo: "a2f0/odd", status: "unknown", detail: "gh: HTTP 502" }],
   });
   expect(health.suggestions).toEqual([
-    "Delete 3 orphaned branches on GitHub in a2f0/nc, a2f0/tidy: `bun run branches --apply`; see docs/health.md#orphaned-branches.",
+    "Delete 3 orphaned branches on GitHub in a2f0/nc, a2f0/tidy: `bun run branches [repo...] --apply`, which without names prunes every repository; see docs/health.md#orphaned-branches.",
     "Let GitHub delete merged branches in a2f0/nc: `gh repo edit <repo> --delete-branch-on-merge`; see docs/health.md#orphaned-branches.",
-    "Settle 1 branch in a2f0/nc holding commits on no PR (feat/old, tip 23 days old): abandon superseded work with `node_modules/.bin/agent-tool --repo checkouts/nc branch abandon`; see docs/health.md#orphaned-branches.",
+    "Settle 1 branch in a2f0/nc holding commits on no PR (feat/old, tip 23 days old): abandon superseded work with `node_modules/.bin/agent-tool --repo checkouts/nc branch abandon <branch> <head> --body-file <file>`, then again with `--apply`; see docs/health.md#orphaned-branches.",
     "Check a2f0/odd's branches by hand: gh: HTTP 502.",
   ]);
   expect(markdownHealth(health)).toContain("- Branches: 3 orphaned branches, 1 stale without a PR, unread in a2f0/odd.");

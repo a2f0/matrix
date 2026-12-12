@@ -68,7 +68,7 @@ export function branchSuggestions(branches: RemoteBranches[]): string[] {
   const total = orphaned.reduce((sum, branch) => sum + branch.orphaned.length, 0);
   if (total > 0)
     suggestions.push(
-      `Delete ${plural(total, "orphaned branch", "orphaned branches")} on GitHub in ${list(orphaned.map(branch => branch.repo))}: \`bun run branches --apply\`; see docs/health.md#orphaned-branches.`,
+      `Delete ${plural(total, "orphaned branch", "orphaned branches")} on GitHub in ${list(orphaned.map(branch => branch.repo))}: \`bun run branches [repo...] --apply\`, which without names prunes every repository; see docs/health.md#orphaned-branches.`,
     );
   const manual = read.filter(branch => !branch.autoDelete).map(branch => branch.repo);
   if (manual.length > 0)
@@ -80,7 +80,7 @@ export function branchSuggestions(branches: RemoteBranches[]): string[] {
       `Settle ${plural(branch.stale.length, "branch", "branches")} in ${branch.repo} holding commits on no PR (${list(
         branch.stale.map(stale => `${stale.name}, tip ${stale.days} days old`),
         3,
-      )}): abandon superseded work with \`node_modules/.bin/agent-tool --repo ${branch.checkout ?? "<checkout>"} branch abandon\`; see docs/health.md#orphaned-branches.`,
+      )}): abandon superseded work with \`node_modules/.bin/agent-tool --repo ${branch.checkout ?? "<checkout>"} branch abandon <branch> <head> --body-file <file>\`, then again with \`--apply\`; see docs/health.md#orphaned-branches.`,
     );
   for (const branch of branches) if (branch.status === "unknown") suggestions.push(`Check ${branch.repo}'s branches by hand: ${branch.detail}.`);
   return suggestions;
@@ -118,7 +118,8 @@ export interface PruneSummary {
 
 /**
  * Summarize one repository's `branch prune` run. A report without its preview fields is an error, not
- * an empty repository, and so is an --apply run that reports no results.
+ * an empty repository, and so is an --apply run that reports no results. A branch the --apply run
+ * listed but gave no outcome for counts as failed.
  */
 export function summarizePrune(repo: string, raw: Record<string, unknown>, apply = false): PruneSummary {
   const report = pruneReport(raw);
@@ -132,7 +133,14 @@ export function summarizePrune(repo: string, raw: Record<string, unknown>, apply
     prune: records(report.prune),
     unmerged: records(report.keep).filter(branch => branch.reason === "unmerged"),
     ...(results && { results }),
-    failed: (results ?? []).flatMap(result => (result.outcome === "failed" && typeof result.name === "string" ? [result.name] : [])),
+    failed: [
+      ...(results ?? []).flatMap(result => (result.outcome === "failed" && typeof result.name === "string" ? [result.name] : [])),
+      ...(apply
+        ? records(report.prune).flatMap(branch =>
+            typeof branch.name === "string" && !(results ?? []).some(result => result.name === branch.name) ? [branch.name] : [],
+          )
+        : []),
+    ],
   };
 }
 
@@ -140,17 +148,17 @@ export function summarizePrune(repo: string, raw: Record<string, unknown>, apply
  * `branch prune`'s report from one run: it exits 0, or 1 after a failed deletion with the same report.
  * Any other exit, a run that never started, or output that is not a JSON object is an error.
  */
-export function readPruneRun(run: { status: number | null; stdout: string; stderr: string; error?: Error }, apply = false): Record<string, unknown> {
+export function readPruneRun(
+  run: { status: number | null; signal?: NodeJS.Signals | null; stdout: string; stderr: string; error?: Error },
+  apply = false,
+): Record<string, unknown> {
   // stdout holds the JSON report, so only stderr explains a failure.
   const last = run.stderr.trim().split("\n").at(-1);
-  if (run.error)
-    throw new Error(
-      apply
-        ? `agent-tool branch prune --apply stopped (${run.error.message}); some deletions may have landed, so rerun the preview`
-        : `agent-tool branch prune could not run: ${run.error.message}`,
-    );
-  if (run.status !== 0 && run.status !== 1) throw new Error(`agent-tool branch prune failed: ${last || `exit ${run.status}`}`);
-  const report = parseObject(run.stdout);
-  if (!report) throw new Error(last || `agent-tool branch prune exited ${run.status}`);
-  return report;
+  const cause = run.error?.message ?? (run.signal ? `signal ${run.signal}` : last || `exit ${run.status}`);
+  // A preview exits 1 only on an error; with --apply, 1 means a deletion failed and the report says which.
+  const normal = !run.error && (run.status === 0 || (apply && run.status === 1));
+  const report = normal ? parseObject(run.stdout) : undefined;
+  if (report) return report;
+  if (apply) throw new Error(`agent-tool branch prune --apply stopped (${cause}); some deletions may have landed, so rerun the preview`);
+  throw new Error(run.error ? `agent-tool branch prune could not run: ${cause}` : `agent-tool branch prune failed: ${cause}`);
 }
