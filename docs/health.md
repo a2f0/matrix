@@ -151,7 +151,10 @@ with the pinned Bun first on `PATH`, adding `--machine` once a week so package
 caches are not re-downloaded every day. `--siblings` reaches sibling clones,
 sibling workspaces' checkouts, and linked worktrees; `--min-age 8h` skips any
 repository with Git, working-tree, or build activity in the last eight hours,
-so overnight agent sessions keep their trees. Never schedule `--deps` or
+so sessions active in that window keep their trees. It also relaxes the busy
+check: an agent session left open but idle for longer, with no running worker
+processes, no longer protects its repository, and that repository's build
+output is removed. Never schedule `--deps` or
 `--include-busy`. In Hermes this is a `--no-agent` cron job whose script runs
 that command and prints its report, scheduled with catch-up off so a missed
 night does not clean during the working day.

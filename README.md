@@ -41,7 +41,7 @@ bun run status
 | `bun run health [--remote] [--markdown]` | Combine disk space, status, audit, discovery, and sweep friction into suggested next steps |
 | `bun run teardown [repo...] [--apply]` | Report what the workspace and each checkout still run (recorded processes, untracked listeners, worktrees); `--apply` stops recorded processes |
 | `bun run branches [repo...] [--apply]` | List branches on GitHub that merged or closed PRs left behind, and those holding commits on no PR; `--apply` deletes the former |
-| `bun run space [repo...] [--builds] [--deps] [--machine] [--apply]` | List regenerable, git-ignored output and caches to free disk space; `--apply` removes them |
+| `bun run space [repo...] [--siblings] [--min-age <duration>] [--builds] [--deps] [--machine] [--apply]` | List regenerable, git-ignored output and caches to free disk space; `--siblings` adds matching clones and worktrees outside `checkouts/`, `--min-age` skips recently active repositories, `--apply` removes them |
 | `bun run artifacts <status\|link\|capture> [repo...] [--apply]` | Share screenshots through `../matrix-artifacts`: link each clone's `.screenshots`, capture under a lock, and report each capture's commit |
 | `bun run perf <serve\|measure\|shot\|diff\|graph> [args...] [--from checkouts/<name>]` | Measure page load from a checkout: serve a build over HTTP/2, time cold loads to a ready signal, and diff screenshots for fidelity |
 | `bun run merged-commits [today\|yesterday\|YYYY-MM-DD] [--timezone IANA]` | Count original commits in merged PRs across the matrix, with separate workspace-inclusive totals |
