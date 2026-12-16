@@ -143,3 +143,15 @@ first on `PATH`, and delivers the Markdown. It changes nothing else: no
 branches, PRs, or issues. In Hermes, a weekly `cronjob` with that instruction
 delivers the report as a message. Claude Code and Codex sessions, or a plain
 cron or launchd entry that mails the output, can run the same two commands.
+
+Disk cleanup can run on a schedule too, so build output is reclaimed before
+the `space` warning fires. A nightly job runs
+`bun run space --siblings --builds --min-age 8h --apply` from this workspace
+with the pinned Bun first on `PATH`, adding `--machine` once a week so package
+caches are not re-downloaded every day. `--siblings` reaches sibling clones,
+sibling workspaces' checkouts, and linked worktrees; `--min-age 8h` skips any
+repository with Git, working-tree, or build activity in the last eight hours,
+so overnight agent sessions keep their trees. Never schedule `--deps` or
+`--include-busy`. In Hermes this is a `--no-agent` cron job whose script runs
+that command and prints its report, scheduled with catch-up off so a missed
+night does not clean during the working day.
