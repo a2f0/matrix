@@ -159,3 +159,16 @@ output is removed. Never schedule `--deps` or
 `--include-busy`. In Hermes this is a `--no-agent` cron job whose script runs
 that command and prints its report, scheduled with catch-up off so a missed
 night does not clean during the working day.
+
+Agent-review telemetry publishes on a nightly schedule too, using two dedicated
+standing clones (such as `~/github/matrix-hermes` and `~/github/tearleads-hermes`)
+that stay clean on `main`. The `--no-agent` script fast-forwards both clones
+(refusing dirty trees or other branches), uploads any pending local review
+events with `bun run agent-tool reviews sync --json`, pulls R2 and joins public
+PR metadata with `bun run reviews:report --r2-env-file` (passing the read-only
+reader env file from `../matrix-secrets/tearleads/prod/reviews-reader.env`) to
+refresh `../matrix-artifacts/reviews/summary.json`, deploys `metrics.tearleads.com`
+from the `tearleads` clone with
+`./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, and verifies the
+live page with `agent-tool seo probe`. Because it writes outside Git and deploys
+directly from clean `main`, it needs no agent session or pull request.
