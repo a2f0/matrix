@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "agentToolVersion": "0.1.99",
+  "agentToolVersion": "0.1.104",
   "scope": "all",
   "claude": {
     "allow": [
@@ -25,6 +25,7 @@
       "Bash(bun run agent-tool pr checks *)",
       "Bash(bun run agent-tool pr logs *)",
       "Bash(bun run agent-tool pr preflight *)",
+      "Bash(bun run agent-tool pr reviews check *)",
       "Bash(bun run agent-tool pr threads list *)",
       "Bash(bun run agent-tool versions plan *)",
       "Bash(bun run agent-tool versions check *)",
@@ -37,6 +38,8 @@
       "Bash(bun run agent-tool push-gate check *)",
       "Bash(bun run agent-tool repo base-health *)",
       "Bash(bun run agent-tool review carry *)",
+      "Bash(bun run agent-tool reviews list *)",
+      "Bash(bun run agent-tool reviews stats *)",
       "Bash(bun run agent-tool images list *)",
       "Bash(bun run agent-tool graph check *)",
       "Bash(bun run agent-tool state-machines *)",
@@ -96,6 +99,7 @@
       "Bash(node_modules/.bin/agent-tool pr checks *)",
       "Bash(node_modules/.bin/agent-tool pr logs *)",
       "Bash(node_modules/.bin/agent-tool pr preflight *)",
+      "Bash(node_modules/.bin/agent-tool pr reviews check *)",
       "Bash(node_modules/.bin/agent-tool pr threads list *)",
       "Bash(node_modules/.bin/agent-tool versions plan *)",
       "Bash(node_modules/.bin/agent-tool versions check *)",
@@ -108,6 +112,8 @@
       "Bash(node_modules/.bin/agent-tool push-gate check *)",
       "Bash(node_modules/.bin/agent-tool repo base-health *)",
       "Bash(node_modules/.bin/agent-tool review carry *)",
+      "Bash(node_modules/.bin/agent-tool reviews list *)",
+      "Bash(node_modules/.bin/agent-tool reviews stats *)",
       "Bash(node_modules/.bin/agent-tool images list *)",
       "Bash(node_modules/.bin/agent-tool graph check *)",
       "Bash(node_modules/.bin/agent-tool state-machines *)",
@@ -167,6 +173,7 @@
       "Bash(agent-tool pr checks *)",
       "Bash(agent-tool pr logs *)",
       "Bash(agent-tool pr preflight *)",
+      "Bash(agent-tool pr reviews check *)",
       "Bash(agent-tool pr threads list *)",
       "Bash(agent-tool versions plan *)",
       "Bash(agent-tool versions check *)",
@@ -179,6 +186,8 @@
       "Bash(agent-tool push-gate check *)",
       "Bash(agent-tool repo base-health *)",
       "Bash(agent-tool review carry *)",
+      "Bash(agent-tool reviews list *)",
+      "Bash(agent-tool reviews stats *)",
       "Bash(agent-tool images list *)",
       "Bash(agent-tool graph check *)",
       "Bash(agent-tool state-machines *)",
@@ -222,6 +231,6 @@
   },
   "codex": {
     "file": ".codex/rules/agent-tool.rules",
-    "sha256": "2f39a70b106ec8c59b4450071631e63fe2a77d93bb8033036be94c71fbe2f9ae"
+    "sha256": "6570c481f29bffb66d962871b5aca51f2eeb7731f6503b35bd8eefd1597ed791"
   }
 }
