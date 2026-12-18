@@ -554,6 +554,43 @@ describe("reviews backfill", () => {
       finishedAt: "2026-12-14T15:00:00.000Z",
       durationMs: 0,
     });
+
+    // Foreground `&>` redirect followed later by cat keeps the original command's finish duration!
+    const ampRedirFile = path.join(root, "amp-redir.jsonl");
+    const ampRedirLog = "/tmp/amp-redir.log";
+    writeFileSync(
+      ampRedirFile,
+      jsonl([
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T16:00:00.000Z",
+          cwd: "/Users/a2f0/github/agent-tool",
+          message: { content: [{ type: "tool_use", id: "tu_amp_r", name: "Bash", input: { command: `agent-tool review claude &> ${ampRedirLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T16:02:00.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_amp_r", content: "" }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T16:10:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_amp_r_cat", name: "Bash", input: { command: `cat ${ampRedirLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T16:10:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_amp_r_cat", content: claudeReceipt }] },
+        },
+      ]),
+    );
+    const parsedAmpRedir = parseTranscriptFile(ampRedirFile, () => "a2f0/agent-tool");
+    expect(parsedAmpRedir.reviews).toHaveLength(1);
+    expect(parsedAmpRedir.reviews[0]).toMatchObject({
+      startedAt: "2026-12-14T16:00:00.000Z",
+      finishedAt: "2026-12-14T16:02:00.000Z",
+      durationMs: 120_000,
+    });
   });
 
   test(

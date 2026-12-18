@@ -32,7 +32,9 @@ const REVIEW_CMD_RE =
   /(?:^|&&|\|\||[;&\n({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+(?:@a2f0\/)?|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:(?:[^\s;&|\n]*\/)?agent-tool|(?:[^\s;&|\n]*\/)?src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
 const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
-const SHELL_BG_RE = /(?:^|[^>&])&(?![&\d])/;
+const SHELL_BG_RE = /(?:^|[^>&|])&(?![&>\d])/;
+const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+const MAX_ATTEMPTS = 20;
 const COMPLEX_DIR_SHELL_RE = /\b(?:pushd|popd)\b|\bcd\s+-(?:\s|$)|\b(?:ba|z)?sh\s+-[a-z]*c\b/;
 const RECEIPT_MARKER = '{"event":"review-receipt"';
 const LIVE_DEDUP_WINDOW_MS = 10 * 60 * 1000;
@@ -394,7 +396,10 @@ function parseReceiptObject(slice: string): ParsedReceipt | null {
   const headCommit = asOid(obj.headCommit);
   const parsedVerdict = parseOptionalVerdict(obj.verdict);
   if (!reviewer || !effort || !baseCommit || !headCommit || !parsedVerdict.ok) return null;
+  const rawDuration = asOptionalNonNegativeInt(obj.durationMs);
+  if (rawDuration !== null && rawDuration > MAX_DURATION_MS) return null;
   const rawAttempts = asOptionalNonNegativeInt(obj.attempts);
+  if (rawAttempts !== null && (rawAttempts < 1 || rawAttempts > MAX_ATTEMPTS)) return null;
   return {
     reviewer,
     requestedModel: asOptionalTrimmedString(obj.model),
@@ -404,8 +409,8 @@ function parseReceiptObject(slice: string): ParsedReceipt | null {
     headCommit,
     verdict: parsedVerdict.verdict,
     reason: asMember(obj.reason, FAILURE_REASONS),
-    durationMs: asOptionalNonNegativeInt(obj.durationMs),
-    attempts: rawAttempts && rawAttempts >= 1 ? rawAttempts : 1,
+    durationMs: rawDuration,
+    attempts: rawAttempts ?? 1,
   };
 }
 
