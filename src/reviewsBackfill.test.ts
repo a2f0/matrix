@@ -21,7 +21,10 @@ describe("reviews backfill", () => {
     expect(extractTargetDir("cd /work/tearleads-wt/feat && agent-tool review agy", "/work/dotfiles")).toBe("/work/tearleads-wt/feat");
     expect(extractTargetDir("cd /Users/a2f0/github/tearleads8; agent-tool review claude", "/work/dotfiles")).toBe("/Users/a2f0/github/tearleads8");
     expect(extractTargetDir("export X=1\ncd /work/a\ncd /work/b\nagent-tool review claude", "/work/dotfiles")).toBe("/work/b");
+    expect(extractTargetDir("(cd /work/sub && agent-tool review claude)", "/work/dotfiles")).toBe("/work/sub");
+    expect(extractTargetDir('cd "$WT" && agent-tool review claude', "/work/dotfiles")).toBeNull();
     expect(extractTargetDir("gh pr view 1 --repo a2f0/ct && agent-tool review claude", "/work/tearleads")).toBe("/work/tearleads");
+    expect(extractTargetDir("agent-tool --repo=../pinned review claude", "/work/main")).toBe("/work/pinned");
     expect(extractTargetDir("bun run agent-tool review claude", "/work/matrix3")).toBe("/work/matrix3");
   });
 
@@ -35,6 +38,8 @@ describe("reviews backfill", () => {
       ["matrix", "a2f0/matrix"],
     ]);
     expect(matchRepoFromPath("/Users/a2f0/tmp/unrelated", known)).toBeNull();
+    expect(matchRepoFromPath("/Users/a2f0/github/matrix-secrets", known)).toBeNull();
+    expect(matchRepoFromPath("/Users/a2f0/github/unmanaged-wt/agent-tool-bump", known)).toBeNull();
     expect(matchRepoFromPath("/Users/a2f0/github/a2f0", known)).toBe("a2f0/a2f0");
     expect(matchRepoFromPath("/Users/a2f0/github/tearleads-wt/fix-branch", known)).toBe("a2f0/tearleads");
     expect(matchRepoFromPath("/Users/a2f0/github/tearleads-wt/agent-tool-bump", known)).toBe("a2f0/tearleads");
@@ -273,11 +278,97 @@ describe("reviews backfill", () => {
     expect(finishedPayload.attempts).toHaveLength(3);
     expect(finishedPayload.outcome).toEqual({ status: "reviewed", verdict: "MINOR" });
 
-    // Second run is a clean idempotent no-op
+    // Second run is a clean idempotent no-op with empty written breakdowns
     const second = backfillReviews({ sources: [path.join(root, "projects")], ledgerDir });
     expect(second.written).toBe(0);
     expect(second.skippedExisting).toBe(2);
     expect(second.skippedLiveDuplicate).toBe(1);
+    expect(second.byReviewer).toEqual({});
+    expect(second.byRepo).toEqual({});
+  });
+
+  test("disambiguates multi-log cat commands by reviewer and skips ambiguous matches", () => {
+    const root = tempDir("reviews-backfill-multi");
+    const file = path.join(root, "multi.jsonl");
+    const claudeLog = "/private/tmp/claude-501/s/tasks/claude.output";
+    const codexLog = "/private/tmp/claude-501/s/tasks/codex.output";
+    const claudeReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "claude",
+      model: null,
+      effort: "xhigh",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_A,
+      verdict: "CLEAN",
+    });
+    const codexReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "codex",
+      model: null,
+      effort: "high",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_B,
+      verdict: "MINOR",
+    });
+    writeFileSync(
+      file,
+      jsonl([
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T10:00:00.000Z",
+          cwd: "/Users/a2f0/github/agent-tool",
+          message: { content: [{ type: "tool_use", id: "tu_c1", name: "Bash", input: { command: "agent-tool review claude" } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T10:00:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_c1", content: `Output: ${claudeLog}` }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T10:05:00.000Z",
+          cwd: "/Users/a2f0/github/tearleads",
+          message: { content: [{ type: "tool_use", id: "tu_x1", name: "Bash", input: { command: "agent-tool review codex" } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T10:05:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_x1", content: `Output: ${codexLog}` }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T10:10:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_cat_both", name: "Bash", input: { command: `cat ${claudeLog} ${codexLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T10:10:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_cat_both", content: `${claudeReceipt}\n${codexReceipt}` }] },
+        },
+        // Later Read of codexLog produces the EXACT same origin ID -> deduplicated!
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T10:11:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_read_x", name: "Read", input: { file_path: codexLog } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T10:11:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_read_x", content: codexReceipt }] },
+        },
+      ]),
+    );
+    const parsed = parseTranscriptFile(file, dir => (dir?.includes("agent-tool") ? "a2f0/agent-tool" : "a2f0/tearleads"));
+    expect(parsed.unlinked).toBe(0);
+    expect(parsed.reviews).toHaveLength(2);
+    expect(parsed.reviews.find(r => r.receipt.reviewer === "claude")).toMatchObject({
+      repo: "a2f0/agent-tool",
+      startedAt: "2026-12-14T10:00:00.000Z",
+    });
+    expect(parsed.reviews.find(r => r.receipt.reviewer === "codex")).toMatchObject({
+      repo: "a2f0/tearleads",
+      startedAt: "2026-12-14T10:05:00.000Z",
+    });
   });
 
   test("CLI honors AGENT_TOOL_REVIEWS_DIR and rejects missing or non-directory --source", () => {

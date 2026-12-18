@@ -29,7 +29,7 @@ const FAILURE_REASONS = new Set([
 const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 // Match agent-tool review invocations only at shell command position (not inside `rg "..."` or `grep`).
 const REVIEW_CMD_RE =
-  /(?:^|&&|\|\||;|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*(?:bun\s+(?:run\s+)?|(?:[^\s;&|]*\/)?)?(?:agent-tool|src\/index\.ts)(?:\s+--(?:repo|config)\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+))*\s+(?:review(?!\s+carry\b)\b|solicit(?:ClaudeCode|Codex|Opencode)Review\b)/;
+  /(?:^|&&|\|\||;|\n|[({])\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*(?:timeout\s+\d+\s+)?(?:bun\s+(?:run\s+)?|(?:[^\s;&|]*\/)?)?(?:agent-tool|src\/index\.ts)(?:\s+--(?:repo|config)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^\s;&|]+))*\s+(?:review(?!\s+carry\b)\b|solicit(?:ClaudeCode|Codex|Opencode)Review\b)/;
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
 const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
 const RECEIPT_MARKER = '{"event":"review-receipt"';
@@ -181,11 +181,22 @@ function expandHome(token: string): string {
   return token;
 }
 
+function hasShellExpansion(token: string): boolean {
+  return token.includes("$") || token.includes("`");
+}
+
+function resolveShellPath(rawToken: string, base: string | null): string | null {
+  const unquoted = stripQuotes(rawToken);
+  const expanded = expandHome(unquoted);
+  if (hasShellExpansion(expanded)) return null;
+  return path.resolve(base ?? "/", expanded);
+}
+
 function lastCdBefore(prefix: string, cwd: string | null): string | null {
   let current = cwd;
-  const cdRe = /(?:^|&&|\|\||;|\n)\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|\n]+)/g;
+  const cdRe = /(?:^|&&|\|\||;|\n|[({])\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|\n)}]+)/g;
   for (const match of prefix.matchAll(cdRe)) {
-    current = path.resolve(current ?? "/", expandHome(stripQuotes(match[1]!)));
+    current = resolveShellPath(match[1]!, current);
   }
   return current;
 }
@@ -196,9 +207,9 @@ export function extractTargetDir(command: string, cwd: string | null): string | 
   const prefix = reviewMatch ? command.slice(0, reviewMatch.index) : command;
   const base = lastCdBefore(prefix, cwd);
   const invocation = reviewMatch ? reviewMatch[0] : "";
-  const repoFlag = /--repo\s+("[^"]+"|'[^']+'|[^\s;&|\n]+)/.exec(invocation);
+  const repoFlag = /--repo(?:=|\s+)("[^"]+"|'[^']+'|[^\s;&|\n)}]+)/.exec(invocation);
   if (!repoFlag) return base;
-  return path.resolve(base ?? "/", expandHome(stripQuotes(repoFlag[1]!)));
+  return resolveShellPath(repoFlag[1]!, base);
 }
 
 function buildKnownRepoIndex(root: string): Map<string, string> {
@@ -217,17 +228,20 @@ function buildKnownRepoIndex(root: string): Map<string, string> {
   return map;
 }
 
+const RESERVED_SIBLING_DIRS = new Set(["matrix-secrets", "matrix-artifacts"]);
+
 function candidatePathSegments(dir: string): string[] {
   const parts = path.resolve(dir).split(path.sep).filter(Boolean);
   const checkoutsIndex = parts.lastIndexOf("checkouts");
   if (checkoutsIndex !== -1 && checkoutsIndex + 1 < parts.length) return [parts[checkoutsIndex + 1]!];
-  // Prefer the repo directory directly under `github/` so `<repo>-wt/<slice>` resolves to `<repo>`, never a slice name.
+  // Check only the repository directory directly under `github/` so `<unmanaged>-wt/<slice>` never matches a slice name.
   const githubIndex = parts.lastIndexOf("github");
-  if (githubIndex !== -1 && githubIndex + 1 < parts.length) return parts.slice(githubIndex + 1);
+  if (githubIndex !== -1 && githubIndex + 1 < parts.length) return [parts[githubIndex + 1]!];
   return parts.length > 0 ? [parts.at(-1)!] : [];
 }
 
 function matchSegmentToKnown(lower: string, sortedKnown: readonly [string, string][]): string | null {
+  if (RESERVED_SIBLING_DIRS.has(lower)) return null;
   for (const [name, slug] of sortedKnown) {
     if (lower === name) return slug;
     if (!lower.startsWith(name)) continue;
@@ -408,13 +422,56 @@ function registerBackgroundLaunch(toolUse: ToolUseRecord, text: string, state: T
   if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], toolUse);
 }
 
-function findLinkedBgToolUse(toolUse: ToolUseRecord, state: TranscriptScanState): ToolUseRecord | null {
-  if (toolUse.name === "Read") return state.bgTasksByPath.get(cleanBgPath(toolUse.filePath)) ?? null;
-  if (toolUse.name === "BashOutput" || toolUse.name === "TaskOutput") return state.bgTasksById.get(toolUse.taskId) ?? null;
-  for (const [bgPath, origin] of state.bgTasksByPath) {
-    if (toolUse.command.includes(bgPath)) return origin;
+function commandReviewers(command: string): Set<string> {
+  const found = new Set<string>();
+  const re =
+    /(?:agent-tool|src\/index\.ts)(?:\s+--(?:repo|config)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^\s;&|]+))*\s+(?:review\s+(agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
+  for (const match of command.matchAll(re)) {
+    if (match[1]) found.add(match[1]);
+    else if (match[2] === "ClaudeCode") found.add("claude");
+    else if (match[2] === "Codex") found.add("codex");
+    else if (match[2] === "Opencode") found.add("opencode");
   }
-  return null;
+  return found;
+}
+
+function collectBackgroundOrigins(toolUse: ToolUseRecord, state: TranscriptScanState): ToolUseRecord[] {
+  if (toolUse.name === "Read") {
+    const linked = state.bgTasksByPath.get(cleanBgPath(toolUse.filePath));
+    return linked ? [linked] : [];
+  }
+  if (toolUse.name === "BashOutput" || toolUse.name === "TaskOutput") {
+    const linked = state.bgTasksById.get(toolUse.taskId);
+    return linked ? [linked] : [];
+  }
+  const linked: ToolUseRecord[] = [];
+  for (const match of toolUse.command.matchAll(BG_PATH_RE)) {
+    const origin = state.bgTasksByPath.get(cleanBgPath(match[0]));
+    if (origin) linked.push(origin);
+  }
+  return linked;
+}
+
+function collectCandidateOrigins(toolUse: ToolUseRecord, state: TranscriptScanState): { origin: ToolUseRecord; isBackground: boolean }[] {
+  const byId = new Map<string, { origin: ToolUseRecord; isBackground: boolean }>();
+  if (toolUse.isReview) byId.set(toolUse.id, { origin: toolUse, isBackground: false });
+  for (const origin of collectBackgroundOrigins(toolUse, state)) {
+    if (!byId.has(origin.id)) byId.set(origin.id, { origin, isBackground: true });
+  }
+  return [...byId.values()];
+}
+
+function selectOriginForReceipt(
+  candidates: readonly { origin: ToolUseRecord; isBackground: boolean }[],
+  reviewer: string,
+): { origin: ToolUseRecord; isBackground: boolean } | null {
+  if (candidates.length === 1) {
+    const only = candidates[0]!;
+    const named = commandReviewers(only.origin.command);
+    return named.size === 0 || named.has(reviewer) ? only : null;
+  }
+  const matching = candidates.filter(candidate => commandReviewers(candidate.origin.command).has(reviewer));
+  return matching.length === 1 ? matching[0]! : null;
 }
 
 function deterministicId(originId: string, receiptSlice: string): string {
@@ -472,13 +529,27 @@ function buildExtracted(
   };
 }
 
-function processReceipts(origin: ToolUseRecord, isBackground: boolean, text: string, resultTs: string | null, state: TranscriptScanState): void {
+function processReceipts(
+  candidates: readonly { origin: ToolUseRecord; isBackground: boolean }[],
+  text: string,
+  resultTs: string | null,
+  state: TranscriptScanState,
+): void {
   let prevEnd = 0;
   for (const { slice, index } of findReceiptSlices(text)) {
     const precedingText = text.slice(prevEnd, index);
     prevEnd = index + slice.length;
     const receipt = parseReceiptObject(slice);
-    const extracted = receipt ? buildExtracted(origin, isBackground, receipt, slice, precedingText, resultTs, state.resolveRepo) : null;
+    if (!receipt) {
+      state.invalid += 1;
+      continue;
+    }
+    const chosen = selectOriginForReceipt(candidates, receipt.reviewer);
+    if (!chosen) {
+      state.unlinked += 1;
+      continue;
+    }
+    const extracted = buildExtracted(chosen.origin, chosen.isBackground, receipt, slice, precedingText, resultTs, state.resolveRepo);
     if (!extracted) {
       state.invalid += 1;
       continue;
@@ -498,12 +569,12 @@ function processToolResult(block: Record<string, unknown>, resultTs: string | nu
     return;
   }
   if (!hasReceipt) return;
-  const origin = toolUse.isReview ? toolUse : findLinkedBgToolUse(toolUse, state);
-  if (!origin) {
+  const candidates = collectCandidateOrigins(toolUse, state);
+  if (candidates.length === 0) {
     state.unlinked += findReceiptSlices(text).length;
     return;
   }
-  processReceipts(origin, !toolUse.isReview, text, resultTs, state);
+  processReceipts(candidates, text, resultTs, state);
 }
 
 function processContentBlock(rawBlock: unknown, obj: Record<string, unknown>, resultTs: string | null, state: TranscriptScanState): void {
@@ -712,10 +783,13 @@ function persistReviews(
       skippedLiveDuplicate += 1;
       continue;
     }
-    if (writeExtractedPair(ledgerDir, item, dryRun) === "written") written += 1;
-    else skippedExisting += 1;
-    increment(byReviewer, item.receipt.reviewer);
-    increment(byRepo, item.repo ?? "(unknown)");
+    if (writeExtractedPair(ledgerDir, item, dryRun) === "written") {
+      written += 1;
+      increment(byReviewer, item.receipt.reviewer);
+      increment(byRepo, item.repo ?? "(unknown)");
+    } else {
+      skippedExisting += 1;
+    }
   }
   return { written, skippedExisting, skippedLiveDuplicate, byReviewer, byRepo };
 }
