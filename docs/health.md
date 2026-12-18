@@ -177,7 +177,7 @@ clone's pinned Bun from `.mise.toml` first on `PATH`:
 2. **Deploy:** from `~/github/tearleads-hermes`, run
    `./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, which
    validates the summary schema and freshness and builds `packages/metrics` from
-   clean `main` (which merges only through required CI).
+   clean `main`.
 3. **After deploy (failures report for follow-up inspection or redeployment):**
    check reachability and metadata with
    `agent-tool seo probe --page metrics.tearleads.com /` and verify that the
