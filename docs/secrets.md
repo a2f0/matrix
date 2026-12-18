@@ -34,7 +34,9 @@ Each tier is self-contained:
   only `prod/` and leaves `staging/` empty.
 
 Repository code reads `.secrets/<tier>/...`. It never reads `ci/` or another
-project's folder. Run logs, plans, and probe output do not belong in
+project's folder; only operator-supplied paths (such as `--r2-env-file` passed
+to `bun run reviews:report` for `tearleads`'s read-only reviews reader file)
+cross a namespace boundary. Run logs, plans, and probe output do not belong in
 `matrix-secrets`; keep them in a session scratchpad and delete them once the
 work ships.
 
