@@ -89,6 +89,7 @@ interface ExtractedReview {
   readonly id: string;
   readonly startedAt: string;
   readonly finishedAt: string;
+  readonly windowEndMs: number;
   readonly repo: string | null;
   readonly branch: string | null;
   readonly receipt: ParsedReceipt;
@@ -122,7 +123,17 @@ function defaultLedgerDir(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function defaultSources(home: string = homedir()): string[] {
-  return [path.join(home, ".claude", "projects"), path.join(home, ".claude2", "projects")].filter(dir => existsSync(dir));
+  const resolved = new Set<string>();
+  for (const dir of [path.join(home, ".claude", "projects"), path.join(home, ".claude2", "projects")]) {
+    if (!existsSync(dir)) continue;
+    try {
+      const real = realpathSync(dir);
+      if (statSync(real).isDirectory()) resolved.add(real);
+    } catch {
+      // Ignore unreadable default directories.
+    }
+  }
+  return [...resolved];
 }
 
 function safeLstat(target: string): ReturnType<typeof lstatSync> | null {
@@ -170,11 +181,22 @@ function expandHome(token: string): string {
   return token;
 }
 
-/** Extract the effective repository directory from `--repo`, leading `cd`, or transcript cwd. */
+function lastCdBefore(prefix: string, cwd: string | null): string | null {
+  let current = cwd;
+  const cdRe = /(?:^|&&|\|\||;|\n)\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|\n]+)/g;
+  for (const match of prefix.matchAll(cdRe)) {
+    current = path.resolve(current ?? "/", expandHome(stripQuotes(match[1]!)));
+  }
+  return current;
+}
+
+/** Extract the effective repository directory from the review command's `--repo`, last preceding `cd`, or transcript cwd. */
 export function extractTargetDir(command: string, cwd: string | null): string | null {
-  const repoFlag = /--repo\s+("[^"]+"|'[^']+'|[^\s;&|]+)/.exec(command);
-  const cdMatch = /(?:^|&&|;)\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/.exec(command);
-  const base = cdMatch ? path.resolve(cwd ?? "/", expandHome(stripQuotes(cdMatch[1]!))) : cwd;
+  const reviewMatch = REVIEW_CMD_RE.exec(command);
+  const prefix = reviewMatch ? command.slice(0, reviewMatch.index) : command;
+  const base = lastCdBefore(prefix, cwd);
+  const invocation = reviewMatch ? reviewMatch[0] : "";
+  const repoFlag = /--repo\s+("[^"]+"|'[^']+'|[^\s;&|\n]+)/.exec(invocation);
   if (!repoFlag) return base;
   return path.resolve(base ?? "/", expandHome(stripQuotes(repoFlag[1]!)));
 }
@@ -199,8 +221,9 @@ function candidatePathSegments(dir: string): string[] {
   const parts = path.resolve(dir).split(path.sep).filter(Boolean);
   const checkoutsIndex = parts.lastIndexOf("checkouts");
   if (checkoutsIndex !== -1 && checkoutsIndex + 1 < parts.length) return [parts[checkoutsIndex + 1]!];
+  // Prefer the repo directory directly under `github/` so `<repo>-wt/<slice>` resolves to `<repo>`, never a slice name.
   const githubIndex = parts.lastIndexOf("github");
-  if (githubIndex !== -1 && githubIndex + 1 < parts.length) return parts.slice(githubIndex + 1).reverse();
+  if (githubIndex !== -1 && githubIndex + 1 < parts.length) return parts.slice(githubIndex + 1);
   return parts.length > 0 ? [parts.at(-1)!] : [];
 }
 
@@ -375,9 +398,11 @@ function cleanBgPath(raw: string): string {
 }
 
 function registerBackgroundLaunch(toolUse: ToolUseRecord, text: string, state: TranscriptScanState): void {
-  for (const match of text.matchAll(BG_PATH_RE)) {
-    const cleaned = cleanBgPath(match[0]);
-    if (cleaned) state.bgTasksByPath.set(cleaned, toolUse);
+  for (const source of [toolUse.command, text]) {
+    for (const match of source.matchAll(BG_PATH_RE)) {
+      const cleaned = cleanBgPath(match[0]);
+      if (cleaned) state.bgTasksByPath.set(cleaned, toolUse);
+    }
   }
   const taskMatch = BG_TASK_ID_RE.exec(text);
   if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], toolUse);
@@ -392,8 +417,8 @@ function findLinkedBgToolUse(toolUse: ToolUseRecord, state: TranscriptScanState)
   return null;
 }
 
-function deterministicId(originId: string, receipt: ParsedReceipt): string {
-  const hash = createHash("sha256").update(`${originId}\0${receipt.reviewer}\0${receipt.headCommit}`).digest("hex").slice(0, 24);
+function deterministicId(originId: string, receiptSlice: string): string {
+  const hash = createHash("sha256").update(`${originId}\0${receiptSlice}`).digest("hex").slice(0, 24);
   return `bf-${hash}`;
 }
 
@@ -402,21 +427,27 @@ function resolveExtractedTimes(
   resultTimestamp: string | null,
   isBackground: boolean,
   receiptDurationMs: number | null,
-): { startedIso: string; finishedIso: string; durationMs: number } | null {
+): { startedIso: string; finishedIso: string; windowEndMs: number; durationMs: number } | null {
   const startRaw = startedAt ?? resultTimestamp;
   if (!startRaw || !Number.isFinite(Date.parse(startRaw))) return null;
-  const finishRaw = isBackground && receiptDurationMs === null ? startRaw : (resultTimestamp ?? startRaw);
-  if (!Number.isFinite(Date.parse(finishRaw))) return null;
   const startMs = Date.parse(startRaw);
-  const finishMs = Date.parse(finishRaw);
-  const durationMs = receiptDurationMs ?? (isBackground ? 0 : Math.max(0, finishMs - startMs));
-  return { startedIso: new Date(startMs).toISOString(), finishedIso: new Date(finishMs).toISOString(), durationMs };
+  const resultMs = resultTimestamp && Number.isFinite(Date.parse(resultTimestamp)) ? Date.parse(resultTimestamp) : startMs;
+  const durationMs = receiptDurationMs ?? (isBackground ? 0 : Math.max(0, resultMs - startMs));
+  // For background reviews, derive finishedAt from startedAt + receiptDurationMs rather than the later log-read time.
+  const finishMs = isBackground ? startMs + durationMs : resultMs;
+  return {
+    startedIso: new Date(startMs).toISOString(),
+    finishedIso: new Date(finishMs).toISOString(),
+    windowEndMs: Math.max(finishMs, resultMs),
+    durationMs,
+  };
 }
 
 function buildExtracted(
   origin: ToolUseRecord,
   isBackground: boolean,
   receipt: ParsedReceipt,
+  receiptSlice: string,
   precedingText: string,
   resultTimestamp: string | null,
   resolveRepo: (dir: string | null) => string | null,
@@ -429,9 +460,10 @@ function buildExtracted(
     ? ({ status: "reviewed", verdict: receipt.verdict } as const)
     : ({ status: "failed", reason: inferFailureReason(precedingText, receipt.reason) } as const);
   return {
-    id: deterministicId(origin.id, receipt),
+    id: deterministicId(origin.id, receiptSlice),
     startedAt: times.startedIso,
     finishedAt: times.finishedIso,
+    windowEndMs: times.windowEndMs,
     repo: resolveRepo(targetDir),
     branch: sameDir ? origin.gitBranch : null,
     receipt,
@@ -446,7 +478,7 @@ function processReceipts(origin: ToolUseRecord, isBackground: boolean, text: str
     const precedingText = text.slice(prevEnd, index);
     prevEnd = index + slice.length;
     const receipt = parseReceiptObject(slice);
-    const extracted = receipt ? buildExtracted(origin, isBackground, receipt, precedingText, resultTs, state.resolveRepo) : null;
+    const extracted = receipt ? buildExtracted(origin, isBackground, receipt, slice, precedingText, resultTs, state.resolveRepo) : null;
     if (!extracted) {
       state.invalid += 1;
       continue;
@@ -541,10 +573,10 @@ function loadExistingLiveRuns(ledgerDir: string): LiveEventEntry[] {
 }
 
 function matchesLiveRun(item: ExtractedReview, liveRuns: readonly LiveEventEntry[]): boolean {
-  const itemMs = Date.parse(item.startedAt);
+  const startMs = Date.parse(item.startedAt) - LIVE_DEDUP_WINDOW_MS;
+  const endMs = item.windowEndMs + LIVE_DEDUP_WINDOW_MS;
   return liveRuns.some(
-    live =>
-      live.reviewer === item.receipt.reviewer && live.headCommit === item.receipt.headCommit && Math.abs(live.startedAtMs - itemMs) <= LIVE_DEDUP_WINDOW_MS,
+    live => live.reviewer === item.receipt.reviewer && live.headCommit === item.receipt.headCommit && live.startedAtMs >= startMs && live.startedAtMs <= endMs,
   );
 }
 

@@ -16,14 +16,16 @@ function jsonl(entries: unknown[]): string {
 }
 
 describe("reviews backfill", () => {
-  test("extractTargetDir prefers --repo, then leading cd, then transcript cwd", () => {
+  test("extractTargetDir prefers review --repo, then last preceding cd (including newlines), then transcript cwd", () => {
     expect(extractTargetDir("agent-tool --repo ../other review claude", "/work/main")).toBe("/work/other");
     expect(extractTargetDir("cd /work/tearleads-wt/feat && agent-tool review agy", "/work/dotfiles")).toBe("/work/tearleads-wt/feat");
     expect(extractTargetDir("cd /Users/a2f0/github/tearleads8; agent-tool review claude", "/work/dotfiles")).toBe("/Users/a2f0/github/tearleads8");
+    expect(extractTargetDir("export X=1\ncd /work/a\ncd /work/b\nagent-tool review claude", "/work/dotfiles")).toBe("/work/b");
+    expect(extractTargetDir("gh pr view 1 --repo a2f0/ct && agent-tool review claude", "/work/tearleads")).toBe("/work/tearleads");
     expect(extractTargetDir("bun run agent-tool review claude", "/work/matrix3")).toBe("/work/matrix3");
   });
 
-  test("matchRepoFromPath resolves checkouts, worktrees, and numbered clones without matching /Users/<owner>", () => {
+  test("matchRepoFromPath resolves checkouts, worktrees, and numbered clones without matching /Users/<owner> or slice names", () => {
     const known = new Map([
       ["a2f0", "a2f0/a2f0"],
       ["balebase", "a2f0/balebase"],
@@ -35,6 +37,7 @@ describe("reviews backfill", () => {
     expect(matchRepoFromPath("/Users/a2f0/tmp/unrelated", known)).toBeNull();
     expect(matchRepoFromPath("/Users/a2f0/github/a2f0", known)).toBe("a2f0/a2f0");
     expect(matchRepoFromPath("/Users/a2f0/github/tearleads-wt/fix-branch", known)).toBe("a2f0/tearleads");
+    expect(matchRepoFromPath("/Users/a2f0/github/tearleads-wt/agent-tool-bump", known)).toBe("a2f0/tearleads");
     expect(matchRepoFromPath("/Users/a2f0/github/tearleads9-wt/bob-alice-native", known)).toBe("a2f0/tearleads");
     expect(matchRepoFromPath("/Users/a2f0/github/tearleads-issue3339", known)).toBe("a2f0/tearleads");
     expect(matchRepoFromPath("/Users/a2f0/github/balebase-continuity-fix", known)).toBe("a2f0/balebase-continuity");
@@ -76,6 +79,7 @@ describe("reviews backfill", () => {
       baseCommit: BASE_OID,
       headCommit: HEAD_C,
       verdict: "CLEAN",
+      durationMs: 120_000,
     });
 
     writeFileSync(
@@ -152,7 +156,8 @@ describe("reviews backfill", () => {
             content: [{ type: "tool_result", tool_use_id: "toolu_read1", content: [{ type: "text", text: `HTTP 401 unauthorized\n${bgReceipt}` }] }],
           },
         },
-        // 3. Background review retrieved via TaskOutput (also has an existing live event in ledger -> deduplicated!)
+        // 3. Background review with receipt durationMs read 1h later -> finishedAt uses startedAt + durationMs,
+        // and live dedup covers chained commands launching >10m into the window.
         {
           type: "assistant",
           timestamp: "2026-12-13T08:00:00.000Z",
@@ -170,14 +175,14 @@ describe("reviews backfill", () => {
         },
         {
           type: "assistant",
-          timestamp: "2026-12-13T08:02:00.000Z",
+          timestamp: "2026-12-13T09:05:00.000Z",
           message: {
             content: [{ type: "tool_use", id: "toolu_to1", name: "TaskOutput", input: { task_id: "task_987654" } }],
           },
         },
         {
           type: "user",
-          timestamp: "2026-12-13T08:02:01.000Z",
+          timestamp: "2026-12-13T09:05:01.000Z",
           message: {
             content: [{ type: "tool_result", tool_use_id: "toolu_to1", content: `VERDICT: CLEAN\n${taskReceipt}` }],
           },
@@ -215,7 +220,7 @@ describe("reviews backfill", () => {
       ]),
     );
 
-    // Seed an existing live event matching #3 (agy on HEAD_C at 2026-12-13T08:00:05Z)
+    // Seed an existing live event matching #3 started 20 minutes after Bash launch (within launch-to-result window)
     const liveDir = path.join(ledgerDir, "v1", "2026-12-13");
     mkdirSync(liveDir, { recursive: true });
     writeFileSync(
@@ -224,7 +229,7 @@ describe("reviews backfill", () => {
         schemaVersion: 1,
         event: "started",
         id: "live-existing",
-        at: "2026-12-13T08:00:05.000Z",
+        at: "2026-12-13T08:20:00.000Z",
         source: "live",
         reviewer: "agy",
         headCommit: HEAD_C,
@@ -237,6 +242,9 @@ describe("reviews backfill", () => {
     expect(parsed.reviews).toHaveLength(3);
     const fg = parsed.reviews.find(item => item.receipt.reviewer === "claude")!;
     const bg = parsed.reviews.find(item => item.receipt.reviewer === "codex")!;
+    const taskBg = parsed.reviews.find(item => item.receipt.reviewer === "agy")!;
+    expect(taskBg.finishedAt).toBe("2026-12-13T08:02:00.000Z");
+    expect(taskBg.durationMs).toBe(120_000);
     expect(fg.durationMs).toBe(90_000);
     expect(fg.branch).toBe("feat/demo");
     expect(fg.outcome).toEqual({ status: "reviewed", verdict: "MINOR" });
