@@ -10,7 +10,7 @@ matrix.json          Managed repositories and discovery settings
 checkouts/<name>/    One clone per repository (gitignored)
 src/                 The matrix CLI: sync, status, discover, audit, health, teardown, branches, deploy-secrets, sweep
 skills/              matrix's own skills, such as merged-commits
-scripts/reports/     Executable reports: mergedCommits.ts, updateContributions.ts, and updateTraffic.ts
+scripts/reports/     Executable reports: mergedCommits.ts, updateContributions.ts, updateTraffic.ts, and reviewsBackfill.ts
 scripts/secrets/     Backup entrypoint for ../matrix-secrets
 scripts/sentry/      Sentry MCP launcher for every harness
 scripts/testing/     The steps bun run check runs
@@ -47,6 +47,7 @@ bun run status
 | `bun run merged-commits [today\|yesterday\|YYYY-MM-DD] [--timezone IANA]` | Count original commits in merged PRs across the matrix, with separate workspace-inclusive totals |
 | `bun run contributions [--since YYYY-MM-DD] [--timezone IANA] [--profile DIR]` | Count each day's original commits in every matrix repository into the profile repository's history, backfilling missed days, for its web page's contributions grid |
 | `bun run traffic [--profile DIR]` | Record each matrix repository's daily page views and unique visitors from GitHub's 14-day traffic window into the profile repository's traffic history, for its web page's visitors chart |
+| `bun run reviews:backfill [--source DIR]... [--ledger DIR] [--dry-run]` | Scan local Claude transcript JSONL files (including `subagents/`) for historical `review-receipt` lines and write immutable `source: "backfill"` v1 events into the local review ledger without overwriting existing files |
 | `bun run deslop [repo...] [--limit N] [--min-score N] [--include-tests] [--json]` | Rank source files by simplification leads (duplicated blocks, oversized files, long functions, suppression clusters, thin-wrapper cascades) in the workspace and each checkout, with `agent-tool deslop`; read-only |
 | `bun run state-machines [repo...] [--limit N] [--min-score N] [--json]` | Rank source files that look like implicit state machines (lifecycle booleans toggled together, status strings written from many places) in the workspace and each checkout, with `agent-tool state-machines`; read-only |
 | `bun run secrets:backup [dir] [--password-file f \| --no-password]` | Archive `../matrix-secrets`, GPG-encrypted unless `--no-password` |
