@@ -32,7 +32,8 @@ const REVIEW_CMD_RE =
   /(?:^|&&|\|\||[;&\n({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+(?:@a2f0\/)?|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:(?:[^\s;&|\n]*\/)?agent-tool|(?:[^\s;&|\n]*\/)?src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
 const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
-const BG_LAUNCH_TEXT_RE = /\b(?:running in (?:the )?background|output is being written to|task_id|bash_id|background task)\b/i;
+const SHELL_BG_RE = /(?:^|[^>&])&(?![&\d])/;
+const COMPLEX_DIR_SHELL_RE = /\b(?:pushd|popd)\b|\bcd\s+-(?:\s|$)|\b(?:ba|z)?sh\s+-[a-z]*c\b/;
 const RECEIPT_MARKER = '{"event":"review-receipt"';
 const LIVE_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 
@@ -88,12 +89,16 @@ interface ToolUseRecord {
   readonly isReview: boolean;
 }
 
-interface LinkedLaunch {
-  readonly origin: ToolUseRecord;
-  readonly isBackground: boolean;
-  readonly isCurrent?: boolean;
-  readonly finishTimestamp: string | null;
-}
+type LinkedLaunch =
+  | {
+      readonly kind: "current" | "foreground";
+      readonly origin: ToolUseRecord;
+      readonly finishTimestamp: string | null;
+    }
+  | {
+      readonly kind: "background";
+      readonly origin: ToolUseRecord;
+    };
 
 interface ExtractedReview {
   readonly id: string;
@@ -208,7 +213,12 @@ function resolveShellPath(rawToken: string, base: string | null): string | null 
   return path.resolve(base, expanded);
 }
 
+function hasClosedSubshellCd(prefix: string): boolean {
+  return /\([^)]*\bcd\b[^)]*\)/.test(prefix);
+}
+
 function lastCdBefore(prefix: string, cwd: string | null): string | null {
+  if (COMPLEX_DIR_SHELL_RE.test(prefix) || hasClosedSubshellCd(prefix)) return null;
   let current = cwd;
   const cdRe = new RegExp(`(?:^|&&|\\|\\||[;&\\n({])[ \\t]*cd[ \\t]+(${SHELL_WORD_SRC})`, "g");
   for (const match of prefix.matchAll(cdRe)) {
@@ -458,9 +468,15 @@ function cleanBgPath(raw: string): string {
   return trimmed.startsWith("/private/tmp/") ? trimmed.slice("/private".length) : trimmed;
 }
 
+const BG_LAUNCH_TEXT_RE = /\b(?:running in (?:the )?background|output is being written to|task_id|bash_id|background task)\b/i;
+
+function isShellBackgrounded(command: string): boolean {
+  return SHELL_BG_RE.test(command) && !/\bwait\b/.test(command);
+}
+
 function registerDeferredLaunch(toolUse: ToolUseRecord, text: string, resultTs: string | null, state: TranscriptScanState): void {
-  const isBackground = toolUse.runInBackground || BG_LAUNCH_TEXT_RE.test(text);
-  const linked: LinkedLaunch = { origin: toolUse, isBackground, finishTimestamp: isBackground ? null : resultTs };
+  const isBackground = toolUse.runInBackground || BG_LAUNCH_TEXT_RE.test(text) || isShellBackgrounded(toolUse.command);
+  const linked: LinkedLaunch = isBackground ? { kind: "background", origin: toolUse } : { kind: "foreground", origin: toolUse, finishTimestamp: resultTs };
   for (const source of [toolUse.command, text]) {
     for (const match of source.matchAll(BG_PATH_RE)) {
       const cleaned = cleanBgPath(match[0]);
@@ -468,7 +484,7 @@ function registerDeferredLaunch(toolUse: ToolUseRecord, text: string, resultTs: 
     }
   }
   const taskMatch = BG_TASK_ID_RE.exec(text);
-  if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], { ...linked, isBackground: true, finishTimestamp: null });
+  if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], { kind: "background", origin: toolUse });
 }
 
 function commandReviewers(command: string): Set<string> {
@@ -494,7 +510,7 @@ function collectBackgroundOrigins(toolUse: ToolUseRecord, state: TranscriptScanS
 
 function collectCandidateOrigins(toolUse: ToolUseRecord, resultTs: string | null, state: TranscriptScanState): LinkedLaunch[] {
   const byId = new Map<string, LinkedLaunch>();
-  if (toolUse.isReview) byId.set(toolUse.id, { origin: toolUse, isBackground: false, isCurrent: true, finishTimestamp: resultTs });
+  if (toolUse.isReview) byId.set(toolUse.id, { kind: "current", origin: toolUse, finishTimestamp: resultTs });
   for (const entry of collectBackgroundOrigins(toolUse, state)) {
     if (!byId.has(entry.origin.id)) byId.set(entry.origin.id, entry);
   }
@@ -503,10 +519,9 @@ function collectCandidateOrigins(toolUse: ToolUseRecord, resultTs: string | null
 
 function selectOriginForReceipt(candidates: readonly LinkedLaunch[], reviewer: string): LinkedLaunch | null {
   const matching = candidates.filter(candidate => commandReviewers(candidate.origin.command).has(reviewer));
-  const current = matching.filter(candidate => candidate.isCurrent);
+  const current = matching.filter(candidate => candidate.kind === "current");
   if (current.length === 1) return current[0]!;
   if (matching.length === 1) return matching[0]!;
-  if (candidates.length === 1 && commandReviewers(candidates[0]!.origin.command).size === 0) return candidates[0]!;
   return null;
 }
 
@@ -544,8 +559,9 @@ function buildExtracted(
   resultTimestamp: string | null,
   resolveRepo: (dir: string | null) => string | null,
 ): ExtractedReview | null {
-  const effectiveFinish = linked.finishTimestamp ?? resultTimestamp;
-  const times = resolveExtractedTimes(linked.origin.timestamp, effectiveFinish, linked.isBackground, receipt.durationMs);
+  const isBackground = linked.kind === "background";
+  const effectiveFinish = linked.kind === "background" ? resultTimestamp : (linked.finishTimestamp ?? resultTimestamp);
+  const times = resolveExtractedTimes(linked.origin.timestamp, effectiveFinish, isBackground, receipt.durationMs);
   if (!times) return null;
   const targetDir = extractTargetDir(linked.origin.command, linked.origin.cwd, receipt.reviewer);
   const sameDir = targetDir !== null && linked.origin.cwd !== null && path.resolve(targetDir) === path.resolve(linked.origin.cwd);

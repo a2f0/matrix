@@ -31,6 +31,9 @@ describe("reviews backfill", () => {
     expect(extractTargetDir("agent-tool --repo=../pinned review claude", "/work/main")).toBe("/work/pinned");
     expect(extractTargetDir("cd /work/a && agent-tool review claude; cd /work/b && agent-tool review codex", "/work/dotfiles", "claude")).toBe("/work/a");
     expect(extractTargetDir("cd /work/a && agent-tool review claude; cd /work/b && agent-tool review codex", "/work/dotfiles", "codex")).toBe("/work/b");
+    expect(extractTargetDir("bash -lc 'cd /work/a && agent-tool review claude'", "/work/dotfiles")).toBeNull();
+    expect(extractTargetDir("pushd /work/a && agent-tool review claude", "/work/dotfiles")).toBeNull();
+    expect(extractTargetDir("(cd /work/a && make); agent-tool review claude", "/work/dotfiles")).toBeNull();
     expect(extractTargetDir("bun run agent-tool review claude", "/work/matrix3")).toBe("/work/matrix3");
   });
 
@@ -514,6 +517,43 @@ describe("reviews backfill", () => {
       durationMs: 60_000,
     });
     expect(parsedRetry.unlinked).toBe(1);
+
+    // Shell-backgrounded `&` command without `wait` is treated as background, never 1s launch duration
+    const bgAmpFile = path.join(root, "bg-amp.jsonl");
+    const bgAmpLog = "/tmp/bg-amp.log";
+    writeFileSync(
+      bgAmpFile,
+      jsonl([
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T15:00:00.000Z",
+          cwd: "/Users/a2f0/github/agent-tool",
+          message: { content: [{ type: "tool_use", id: "tu_amp", name: "Bash", input: { command: `agent-tool review claude > ${bgAmpLog} 2>&1 &` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T15:00:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_amp", content: "" }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T15:03:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_amp_cat", name: "Bash", input: { command: `cat ${bgAmpLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T15:03:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_amp_cat", content: claudeReceipt }] },
+        },
+      ]),
+    );
+    const parsedAmp = parseTranscriptFile(bgAmpFile, () => "a2f0/agent-tool");
+    expect(parsedAmp.reviews).toHaveLength(1);
+    expect(parsedAmp.reviews[0]).toMatchObject({
+      startedAt: "2026-12-14T15:00:00.000Z",
+      finishedAt: "2026-12-14T15:00:00.000Z",
+      durationMs: 0,
+    });
   });
 
   test(
