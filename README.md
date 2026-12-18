@@ -46,6 +46,7 @@ bun run status
 | `bun run perf <serve\|measure\|shot\|diff\|graph> [args...] [--from checkouts/<name>]` | Measure page load from a checkout: serve a build over HTTP/2, time cold loads to a ready signal, and diff screenshots for fidelity |
 | `bun run merged-commits [today\|yesterday\|YYYY-MM-DD] [--timezone IANA]` | Count original commits in merged PRs across the matrix, with separate workspace-inclusive totals |
 | `bun run contributions [--since YYYY-MM-DD] [--timezone IANA] [--profile DIR]` | Count each day's original commits in every matrix repository into the profile repository's history, backfilling missed days, for its web page's contributions grid |
+| `bun run traffic [--profile DIR]` | Record each matrix repository's daily page views and unique visitors from GitHub's 14-day traffic window into the profile repository's traffic history, for its web page's visitors chart |
 | `bun run deslop [repo...] [--limit N] [--min-score N] [--include-tests] [--json]` | Rank source files by simplification leads (duplicated blocks, oversized files, long functions, suppression clusters, thin-wrapper cascades) in the workspace and each checkout, with `agent-tool deslop`; read-only |
 | `bun run state-machines [repo...] [--limit N] [--min-score N] [--json]` | Rank source files that look like implicit state machines (lifecycle booleans toggled together, status strings written from many places) in the workspace and each checkout, with `agent-tool state-machines`; read-only |
 | `bun run secrets:backup [dir] [--password-file f \| --no-password]` | Archive `../matrix-secrets`, GPG-encrypted unless `--no-password` |
@@ -113,6 +114,17 @@ It pages each repository's merged PRs once for the whole range rather than
 once per day. A day counted after it ended is final, so a repository added to
 `matrix.json` later counts only from the day it was added; delete those days
 from the history to count them again.
+
+`traffic` keeps the profile repository's `traffic/views.json`: each
+repository's page views and unique visitors per UTC day, from GitHub's traffic
+API, for every repository in the matrix and this workspace. GitHub keeps only
+the last 14 days and only shows them to accounts with push access, so each run
+replaces those days with GitHub's current counts and keeps every older day;
+skipping more than two weeks loses the days in between for good. GitHub counts
+unique visitors per repository, so a day's total across repositories counts a
+visitor once for each repository they viewed. It writes into the profile
+checkout under the same readiness rule as `contributions`, and each ignores the
+other's file, so both can run before one pull request ships them.
 
 ## Managed repositories
 

@@ -228,6 +228,13 @@ test("a profile checkout is ready for new counts only on its updated default bra
   mkdirSync(path.join(checkout, "contributions"));
   writeFileSync(path.join(checkout, "contributions", "commits.json"), "{}\n");
   expect(reason()).toBeUndefined();
+  // So is bun run traffic's, which ships in the same pull request.
+  mkdirSync(path.join(checkout, "traffic"));
+  writeFileSync(path.join(checkout, "traffic", "views.json"), "{}\n");
+  expect(reason()).toBeUndefined();
+  writeFileSync(path.join(checkout, "traffic", "notes.txt"), "mine\n");
+  expect(reason()).toBe("1 local change");
+  rmSync(path.join(checkout, "traffic", "notes.txt"));
 
   // Other files there, the README included, are someone's work.
   writeFileSync(path.join(checkout, "contributions", "notes.txt"), "mine\n");
