@@ -25,6 +25,8 @@ describe("reviews backfill", () => {
     expect(extractTargetDir('cd "$WT" && agent-tool review claude', "/work/dotfiles")).toBeNull();
     expect(extractTargetDir("gh pr view 1 --repo a2f0/ct && agent-tool review claude", "/work/tearleads")).toBe("/work/tearleads");
     expect(extractTargetDir("agent-tool --repo=../pinned review claude", "/work/main")).toBe("/work/pinned");
+    expect(extractTargetDir("cd /work/a && agent-tool review claude; cd /work/b && agent-tool review codex", "/work/dotfiles", "claude")).toBe("/work/a");
+    expect(extractTargetDir("cd /work/a && agent-tool review claude; cd /work/b && agent-tool review codex", "/work/dotfiles", "codex")).toBe("/work/b");
     expect(extractTargetDir("bun run agent-tool review claude", "/work/matrix3")).toBe("/work/matrix3");
   });
 
@@ -368,6 +370,43 @@ describe("reviews backfill", () => {
     expect(parsed.reviews.find(r => r.receipt.reviewer === "codex")).toMatchObject({
       repo: "a2f0/tearleads",
       startedAt: "2026-12-14T10:05:00.000Z",
+    });
+
+    // Foreground redirect followed later by cat keeps the original command's finish duration!
+    const redirFile = path.join(root, "redir.jsonl");
+    const redirLog = "/private/tmp/claude-501/redir.md";
+    writeFileSync(
+      redirFile,
+      jsonl([
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T11:00:00.000Z",
+          cwd: "/Users/a2f0/github/agent-tool",
+          message: { content: [{ type: "tool_use", id: "tu_redir", name: "Bash", input: { command: `agent-tool review claude > ${redirLog} 2>&1` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T11:01:30.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_redir", content: "" }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T12:00:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_cat_redir", name: "Bash", input: { command: `cat ${redirLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T12:00:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_cat_redir", content: claudeReceipt }] },
+        },
+      ]),
+    );
+    const parsedRedir = parseTranscriptFile(redirFile, () => "a2f0/agent-tool");
+    expect(parsedRedir.reviews).toHaveLength(1);
+    expect(parsedRedir.reviews[0]).toMatchObject({
+      startedAt: "2026-12-14T11:00:00.000Z",
+      finishedAt: "2026-12-14T11:01:30.000Z",
+      durationMs: 90_000,
     });
   });
 

@@ -27,11 +27,12 @@ const FAILURE_REASONS = new Set([
   "internal",
 ]);
 const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
-// Match agent-tool review invocations only at shell command position (not inside `rg "..."` or `grep`).
+// Match agent-tool review invocations at shell command position (mutually exclusive value branches avoid backtracking).
 const REVIEW_CMD_RE =
-  /(?:^|&&|\|\||;|\n|[({])\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*(?:timeout\s+\d+\s+)?(?:bun\s+(?:run\s+)?|(?:[^\s;&|]*\/)?)?(?:agent-tool|src\/index\.ts)(?:\s+--(?:repo|config)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^\s;&|]+))*\s+(?:review(?!\s+carry\b)\b|solicit(?:ClaudeCode|Codex|Opencode)Review\b)/;
+  /(?:^|&&|\|\||;|\n|[({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:agent-tool|src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
 const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
+const BG_LAUNCH_TEXT_RE = /\b(?:running in (?:the )?background|output is being written to|task_id|bash_id|background task)\b/i;
 const RECEIPT_MARKER = '{"event":"review-receipt"';
 const LIVE_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 
@@ -45,11 +46,12 @@ v1 events into the local review ledger without overwriting existing files
 or duplicating runs already recorded live.
 `;
 
-export interface BackfillSummary {
+interface BackfillSummary {
   readonly dryRun: boolean;
   readonly ledgerDir: string;
   readonly sources: readonly string[];
   readonly filesScanned: number;
+  readonly unreadableFiles: number;
   readonly receiptsFound: number;
   readonly written: number;
   readonly skippedExisting: number;
@@ -79,10 +81,17 @@ interface ToolUseRecord {
   readonly command: string;
   readonly filePath: string;
   readonly taskId: string;
+  readonly runInBackground: boolean;
   readonly timestamp: string | null;
   readonly cwd: string | null;
   readonly gitBranch: string | null;
   readonly isReview: boolean;
+}
+
+interface LinkedLaunch {
+  readonly origin: ToolUseRecord;
+  readonly isBackground: boolean;
+  readonly finishTimestamp: string | null;
 }
 
 interface ExtractedReview {
@@ -105,8 +114,8 @@ interface LiveEventEntry {
 
 interface TranscriptScanState {
   readonly toolUses: Map<string, ToolUseRecord>;
-  readonly bgTasksByPath: Map<string, ToolUseRecord>;
-  readonly bgTasksById: Map<string, ToolUseRecord>;
+  readonly bgTasksByPath: Map<string, LinkedLaunch>;
+  readonly bgTasksById: Map<string, LinkedLaunch>;
   readonly byId: Map<string, ExtractedReview>;
   readonly resolveRepo: (dir: string | null) => string | null;
   invalid: number;
@@ -201,15 +210,42 @@ function lastCdBefore(prefix: string, cwd: string | null): string | null {
   return current;
 }
 
-/** Extract the effective repository directory from the review command's `--repo`, last preceding `cd`, or transcript cwd. */
-export function extractTargetDir(command: string, cwd: string | null): string | null {
-  const reviewMatch = REVIEW_CMD_RE.exec(command);
-  const prefix = reviewMatch ? command.slice(0, reviewMatch.index) : command;
-  const base = lastCdBefore(prefix, cwd);
-  const invocation = reviewMatch ? reviewMatch[0] : "";
-  const repoFlag = /--repo(?:=|\s+)("[^"]+"|'[^']+'|[^\s;&|\n)}]+)/.exec(invocation);
-  if (!repoFlag) return base;
-  return resolveShellPath(repoFlag[1]!, base);
+interface ReviewInvocationMatch {
+  readonly index: number;
+  readonly text: string;
+  readonly reviewer: string;
+}
+
+function legacyReviewerName(legacy: string | undefined): string {
+  if (legacy === "ClaudeCode") return "claude";
+  if (legacy === "Codex") return "codex";
+  return "opencode";
+}
+
+function findReviewInvocations(command: string): ReviewInvocationMatch[] {
+  const matches: ReviewInvocationMatch[] = [];
+  for (const match of command.matchAll(REVIEW_CMD_RE)) {
+    const reviewer = match[1] ?? legacyReviewerName(match[2]);
+    matches.push({ index: match.index ?? 0, text: match[0], reviewer });
+  }
+  return matches;
+}
+
+function targetDirForInvocation(command: string, invocation: ReviewInvocationMatch, cwd: string | null): string | null {
+  const base = lastCdBefore(command.slice(0, invocation.index), cwd);
+  const cwdFlag = /--cwd[ \t]+("[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)/.exec(invocation.text);
+  const withCwd = cwdFlag ? resolveShellPath(cwdFlag[1]!, base) : base;
+  const repoFlag = /--repo(?:=|[ \t]+)("[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)/.exec(invocation.text);
+  return repoFlag ? resolveShellPath(repoFlag[1]!, withCwd) : withCwd;
+}
+
+/** Extract the effective repository directory for a review command (optionally scoped to `reviewer`). */
+export function extractTargetDir(command: string, cwd: string | null, reviewer?: string): string | null {
+  const all = findReviewInvocations(command);
+  const selected = reviewer ? all.filter(item => item.reviewer === reviewer) : all;
+  if (selected.length === 0) return lastCdBefore(command, cwd);
+  const resolved = new Set(selected.map(item => targetDirForInvocation(command, item, cwd)));
+  return resolved.size === 1 ? [...resolved][0]! : null;
 }
 
 function buildKnownRepoIndex(root: string): Map<string, string> {
@@ -400,10 +436,11 @@ function recordToolUse(block: Record<string, unknown>, obj: Record<string, unkno
     command,
     filePath: stringProp(input, "file_path") ?? "",
     taskId: stringProp(input, "task_id") ?? stringProp(input, "bash_id") ?? "",
+    runInBackground: input.run_in_background === true,
     timestamp: stringProp(obj, "timestamp"),
     cwd: stringProp(obj, "cwd"),
     gitBranch: stringProp(obj, "gitBranch"),
-    isReview: name === "Bash" && REVIEW_CMD_RE.test(command),
+    isReview: name === "Bash" && findReviewInvocations(command).length > 0,
   });
 }
 
@@ -411,31 +448,24 @@ function cleanBgPath(raw: string): string {
   return raw.replace(/[.,:;!?]+$/, "");
 }
 
-function registerBackgroundLaunch(toolUse: ToolUseRecord, text: string, state: TranscriptScanState): void {
+function registerDeferredLaunch(toolUse: ToolUseRecord, text: string, resultTs: string | null, state: TranscriptScanState): void {
+  const isBackground = toolUse.runInBackground || BG_LAUNCH_TEXT_RE.test(text);
+  const linked: LinkedLaunch = { origin: toolUse, isBackground, finishTimestamp: isBackground ? null : resultTs };
   for (const source of [toolUse.command, text]) {
     for (const match of source.matchAll(BG_PATH_RE)) {
       const cleaned = cleanBgPath(match[0]);
-      if (cleaned) state.bgTasksByPath.set(cleaned, toolUse);
+      if (cleaned) state.bgTasksByPath.set(cleaned, linked);
     }
   }
   const taskMatch = BG_TASK_ID_RE.exec(text);
-  if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], toolUse);
+  if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], { ...linked, isBackground: true, finishTimestamp: null });
 }
 
 function commandReviewers(command: string): Set<string> {
-  const found = new Set<string>();
-  const re =
-    /(?:agent-tool|src\/index\.ts)(?:\s+--(?:repo|config)(?:=|\s+)(?:"[^"]+"|'[^']+'|[^\s;&|]+))*\s+(?:review\s+(agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
-  for (const match of command.matchAll(re)) {
-    if (match[1]) found.add(match[1]);
-    else if (match[2] === "ClaudeCode") found.add("claude");
-    else if (match[2] === "Codex") found.add("codex");
-    else if (match[2] === "Opencode") found.add("opencode");
-  }
-  return found;
+  return new Set(findReviewInvocations(command).map(item => item.reviewer));
 }
 
-function collectBackgroundOrigins(toolUse: ToolUseRecord, state: TranscriptScanState): ToolUseRecord[] {
+function collectBackgroundOrigins(toolUse: ToolUseRecord, state: TranscriptScanState): LinkedLaunch[] {
   if (toolUse.name === "Read") {
     const linked = state.bgTasksByPath.get(cleanBgPath(toolUse.filePath));
     return linked ? [linked] : [];
@@ -444,27 +474,24 @@ function collectBackgroundOrigins(toolUse: ToolUseRecord, state: TranscriptScanS
     const linked = state.bgTasksById.get(toolUse.taskId);
     return linked ? [linked] : [];
   }
-  const linked: ToolUseRecord[] = [];
+  const linked: LinkedLaunch[] = [];
   for (const match of toolUse.command.matchAll(BG_PATH_RE)) {
-    const origin = state.bgTasksByPath.get(cleanBgPath(match[0]));
-    if (origin) linked.push(origin);
+    const entry = state.bgTasksByPath.get(cleanBgPath(match[0]));
+    if (entry) linked.push(entry);
   }
   return linked;
 }
 
-function collectCandidateOrigins(toolUse: ToolUseRecord, state: TranscriptScanState): { origin: ToolUseRecord; isBackground: boolean }[] {
-  const byId = new Map<string, { origin: ToolUseRecord; isBackground: boolean }>();
-  if (toolUse.isReview) byId.set(toolUse.id, { origin: toolUse, isBackground: false });
-  for (const origin of collectBackgroundOrigins(toolUse, state)) {
-    if (!byId.has(origin.id)) byId.set(origin.id, { origin, isBackground: true });
+function collectCandidateOrigins(toolUse: ToolUseRecord, resultTs: string | null, state: TranscriptScanState): LinkedLaunch[] {
+  const byId = new Map<string, LinkedLaunch>();
+  if (toolUse.isReview) byId.set(toolUse.id, { origin: toolUse, isBackground: false, finishTimestamp: resultTs });
+  for (const entry of collectBackgroundOrigins(toolUse, state)) {
+    if (!byId.has(entry.origin.id)) byId.set(entry.origin.id, entry);
   }
   return [...byId.values()];
 }
 
-function selectOriginForReceipt(
-  candidates: readonly { origin: ToolUseRecord; isBackground: boolean }[],
-  reviewer: string,
-): { origin: ToolUseRecord; isBackground: boolean } | null {
+function selectOriginForReceipt(candidates: readonly LinkedLaunch[], reviewer: string): LinkedLaunch | null {
   if (candidates.length === 1) {
     const only = candidates[0]!;
     const named = commandReviewers(only.origin.command);
@@ -501,40 +528,36 @@ function resolveExtractedTimes(
 }
 
 function buildExtracted(
-  origin: ToolUseRecord,
-  isBackground: boolean,
+  linked: LinkedLaunch,
   receipt: ParsedReceipt,
   receiptSlice: string,
   precedingText: string,
   resultTimestamp: string | null,
   resolveRepo: (dir: string | null) => string | null,
 ): ExtractedReview | null {
-  const times = resolveExtractedTimes(origin.timestamp, resultTimestamp, isBackground, receipt.durationMs);
+  const effectiveFinish = linked.finishTimestamp ?? resultTimestamp;
+  const times = resolveExtractedTimes(linked.origin.timestamp, effectiveFinish, linked.isBackground, receipt.durationMs);
   if (!times) return null;
-  const targetDir = extractTargetDir(origin.command, origin.cwd);
-  const sameDir = targetDir !== null && origin.cwd !== null && path.resolve(targetDir) === path.resolve(origin.cwd);
+  const targetDir = extractTargetDir(linked.origin.command, linked.origin.cwd, receipt.reviewer);
+  const sameDir = targetDir !== null && linked.origin.cwd !== null && path.resolve(targetDir) === path.resolve(linked.origin.cwd);
   const outcome = receipt.verdict
     ? ({ status: "reviewed", verdict: receipt.verdict } as const)
     : ({ status: "failed", reason: inferFailureReason(precedingText, receipt.reason) } as const);
+  const readMs = resultTimestamp && Number.isFinite(Date.parse(resultTimestamp)) ? Date.parse(resultTimestamp) : times.windowEndMs;
   return {
-    id: deterministicId(origin.id, receiptSlice),
+    id: deterministicId(linked.origin.id, receiptSlice),
     startedAt: times.startedIso,
     finishedAt: times.finishedIso,
-    windowEndMs: times.windowEndMs,
+    windowEndMs: Math.max(times.windowEndMs, readMs),
     repo: resolveRepo(targetDir),
-    branch: sameDir ? origin.gitBranch : null,
+    branch: sameDir ? linked.origin.gitBranch : null,
     receipt,
     outcome,
     durationMs: times.durationMs,
   };
 }
 
-function processReceipts(
-  candidates: readonly { origin: ToolUseRecord; isBackground: boolean }[],
-  text: string,
-  resultTs: string | null,
-  state: TranscriptScanState,
-): void {
+function processReceipts(candidates: readonly LinkedLaunch[], text: string, resultTs: string | null, state: TranscriptScanState): void {
   let prevEnd = 0;
   for (const { slice, index } of findReceiptSlices(text)) {
     const precedingText = text.slice(prevEnd, index);
@@ -549,7 +572,7 @@ function processReceipts(
       state.unlinked += 1;
       continue;
     }
-    const extracted = buildExtracted(chosen.origin, chosen.isBackground, receipt, slice, precedingText, resultTs, state.resolveRepo);
+    const extracted = buildExtracted(chosen, receipt, slice, precedingText, resultTs, state.resolveRepo);
     if (!extracted) {
       state.invalid += 1;
       continue;
@@ -565,11 +588,11 @@ function processToolResult(block: Record<string, unknown>, resultTs: string | nu
   const text = extractToolResultText(block.content);
   const hasReceipt = text.includes(RECEIPT_MARKER);
   if (toolUse.isReview && !hasReceipt) {
-    registerBackgroundLaunch(toolUse, text, state);
+    registerDeferredLaunch(toolUse, text, resultTs, state);
     return;
   }
   if (!hasReceipt) return;
-  const candidates = collectCandidateOrigins(toolUse, state);
+  const candidates = collectCandidateOrigins(toolUse, resultTs, state);
   if (candidates.length === 0) {
     state.unlinked += findReceiptSlices(text).length;
     return;
@@ -596,7 +619,13 @@ function processTranscriptLine(line: string, state: TranscriptScanState): void {
 export function parseTranscriptFile(
   file: string,
   resolveRepo: (dir: string | null) => string | null,
-): { reviews: ExtractedReview[]; invalid: number; unlinked: number } {
+): { reviews: ExtractedReview[]; invalid: number; unlinked: number; unreadable: boolean } {
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch {
+    return { reviews: [], invalid: 0, unlinked: 0, unreadable: true };
+  }
   const state: TranscriptScanState = {
     toolUses: new Map(),
     bgTasksByPath: new Map(),
@@ -606,10 +635,10 @@ export function parseTranscriptFile(
     invalid: 0,
     unlinked: 0,
   };
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of raw.split("\n")) {
     if (line.trim()) processTranscriptLine(line, state);
   }
-  return { reviews: [...state.byId.values()], invalid: state.invalid, unlinked: state.unlinked };
+  return { reviews: [...state.byId.values()], invalid: state.invalid, unlinked: state.unlinked, unreadable: false };
 }
 
 function parseLiveStartedEntry(filePath: string): LiveEventEntry | null {
@@ -738,19 +767,24 @@ function increment(counts: Record<string, number>, key: string): void {
 function collectTranscriptReviews(
   files: readonly string[],
   resolveRepo: (dir: string | null) => string | null,
-): { unique: Map<string, ExtractedReview>; skippedInvalid: number; unlinkedReceipts: number } {
+): { unique: Map<string, ExtractedReview>; skippedInvalid: number; unlinkedReceipts: number; unreadableFiles: number } {
   const unique = new Map<string, ExtractedReview>();
   let skippedInvalid = 0;
   let unlinkedReceipts = 0;
+  let unreadableFiles = 0;
   for (const file of files) {
-    const { reviews, invalid, unlinked } = parseTranscriptFile(file, resolveRepo);
+    const { reviews, invalid, unlinked, unreadable } = parseTranscriptFile(file, resolveRepo);
+    if (unreadable) {
+      unreadableFiles += 1;
+      continue;
+    }
     skippedInvalid += invalid;
     unlinkedReceipts += unlinked;
     for (const review of reviews) {
       if (!unique.has(review.id)) unique.set(review.id, review);
     }
   }
-  return { unique, skippedInvalid, unlinkedReceipts };
+  return { unique, skippedInvalid, unlinkedReceipts, unreadableFiles };
 }
 
 function collectJsonlFiles(sources: readonly string[]): string[] {
@@ -805,7 +839,10 @@ export function backfillReviews(options: {
   const sources = options.sources?.length ? options.sources.map(dir => realpathSync(path.resolve(dir))) : defaultSources();
   const dryRun = options.dryRun ?? false;
   const files = collectJsonlFiles(sources);
-  const { unique, skippedInvalid, unlinkedReceipts } = collectTranscriptReviews(files, createRepoResolver(buildKnownRepoIndex(options.rootDir ?? ROOT)));
+  const { unique, skippedInvalid, unlinkedReceipts, unreadableFiles } = collectTranscriptReviews(
+    files,
+    createRepoResolver(buildKnownRepoIndex(options.rootDir ?? ROOT)),
+  );
   const persisted = persistReviews(unique.values(), ledgerDir, dryRun, loadExistingLiveRuns(ledgerDir));
 
   return {
@@ -813,6 +850,7 @@ export function backfillReviews(options: {
     ledgerDir,
     sources,
     filesScanned: files.length,
+    unreadableFiles,
     receiptsFound: unique.size,
     skippedInvalid,
     unlinkedReceipts,
