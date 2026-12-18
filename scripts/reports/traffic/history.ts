@@ -114,21 +114,19 @@ export function parseViews(repo: string, response: unknown): Map<string, DayTraf
   return days;
 }
 
-/** The days GitHub's traffic window covers when fetched on UTC date `today`: the 14 before it. */
-const WINDOW_DAYS = 14;
-
 /**
- * GitHub's days with every day of its window that it left out counted as no
- * views, so a quiet day is recorded as one and replaces an earlier count. Days
- * it reports outside that window are kept as they are.
+ * GitHub's days with every day between the first and last it reported that it
+ * left out counted as no views, so a quiet day inside its window is recorded
+ * as one and replaces an earlier count. Days beyond what it reported are never
+ * touched, so a stored day at the window's edge survives whatever date
+ * GitHub's window ends on.
  */
-export function fillWindow(days: Map<string, DayTraffic>, today: string): Map<string, DayTraffic> {
-  const filled = new Map(days);
-  for (let back = WINDOW_DAYS; back >= 1; back--) {
-    const date = addDays(today, -back);
-    if (!filled.has(date)) filled.set(date, { views: 0, uniques: 0 });
-  }
-  return new Map([...filled].sort(([a], [b]) => (a < b ? -1 : 1)));
+export function fillWindow(days: Map<string, DayTraffic>): Map<string, DayTraffic> {
+  const dates = [...days.keys()].sort();
+  const filled = new Map<string, DayTraffic>();
+  if (dates.length === 0) return filled;
+  for (let date = dates[0]!; date <= dates.at(-1)!; date = addDays(date, 1)) filled.set(date, days.get(date) ?? { views: 0, uniques: 0 });
+  return filled;
 }
 
 function sortedKeys<T>(record: Record<string, T>): Record<string, T> {

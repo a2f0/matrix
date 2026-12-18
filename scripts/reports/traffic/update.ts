@@ -26,9 +26,7 @@ Requires an authenticated gh CLI. Prints JSON; progress goes to stderr.
 const ROOT = path.resolve(import.meta.dir, "../../..");
 
 function fetchViews(repo: string): Map<string, DayTraffic> {
-  // GitHub's window ends the day before the UTC date it answers on; take that date before asking.
-  const today = new Date().toISOString().slice(0, 10);
-  return fillWindow(parseViews(repo, JSON.parse(runGh(["api", `repos/${repo}/traffic/views?per=day`]))), today);
+  return fillWindow(parseViews(repo, JSON.parse(runGh(["api", `repos/${repo}/traffic/views?per=day`]))));
 }
 
 function main(args: string[]) {

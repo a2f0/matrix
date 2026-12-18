@@ -26,20 +26,24 @@ test("reads GitHub's daily views by UTC date, rejecting a response it does not e
   }
 });
 
-test("a day GitHub leaves out of its 14-day window counts as no views, so it replaces an earlier count", () => {
+test("a day GitHub leaves out between the days it reports counts as no views; days beyond them stay untouched", () => {
   const filled = fillWindow(
     new Map([
       ["2026-12-10", { views: 3, uniques: 1 }],
-      ["2026-12-01", { views: 1, uniques: 1 }],
+      ["2026-12-07", { views: 1, uniques: 1 }],
     ]),
-    "2026-12-18",
   );
-  expect([...filled.keys()]).toEqual(["2026-12-01", ...Array.from({ length: 14 }, (_, index) => `2026-12-${String(index + 4).padStart(2, "0")}`)]);
-  expect(filled.get("2026-12-10")).toEqual({ views: 3, uniques: 1 });
-  expect(filled.get("2026-12-17")).toEqual({ views: 0, uniques: 0 });
-  // An empty response clears the whole window.
-  expect([...fillWindow(new Map(), "2026-12-18").values()].every(day => day.views === 0)).toBe(true);
-  expect(fillWindow(new Map(), "2026-12-18").size).toBe(14);
+  expect([...filled]).toEqual([
+    ["2026-12-07", { views: 1, uniques: 1 }],
+    ["2026-12-08", { views: 0, uniques: 0 }],
+    ["2026-12-09", { views: 0, uniques: 0 }],
+    ["2026-12-10", { views: 3, uniques: 1 }],
+  ]);
+  expect(fillWindow(new Map()).size).toBe(0);
+  // A stored day just before what GitHub reported, at its window's edge, keeps its count.
+  const stored: Traffic = { schemaVersion: 1, asOf: "2026-12-11T00:00:00.000Z", days: { "2026-12-06": { "a2f0/app": { views: 4, uniques: 2 } } } };
+  const next = recordTraffic(stored, "2026-12-11T12:00:00.000Z", new Map([["a2f0/app", filled]]));
+  expect(next.days["2026-12-06"]).toEqual({ "a2f0/app": { views: 4, uniques: 2 } });
 });
 
 test("recording replaces each repository's fetched days and keeps every other day and repository", () => {
@@ -171,14 +175,13 @@ test("the script records every repository's traffic and keeps days GitHub no lon
   );
   const result = run();
   expect(result.status).toBe(0);
-  // The two days GitHub reported, and the 14 of its current window it left out as quiet days.
-  expect(result.stderr).toContain("fixture/workspace: 3 daily unique visitors over 16 days");
+  expect(result.stderr).toContain("fixture/workspace: 3 daily unique visitors over 2 days");
   const scope = [...loadManifest(ROOT).repos, "fixture/workspace"];
   const report = JSON.parse(result.stdout);
   expect(report).toMatchObject({
     profile,
     repositories: scope.length,
-    fetched: { first: "2024-06-01", days: 16, views: 10 * scope.length, uniques: 3 * scope.length },
+    fetched: { first: "2024-06-01", last: "2024-06-02", days: 2, views: 10 * scope.length, uniques: 3 * scope.length },
   });
   const stored = parseTraffic(readFileSync(file, "utf8"), "views.json");
   expect(stored.days["2024-05-20"]).toEqual({ "a2f0/app": { views: 1, uniques: 1 } });
