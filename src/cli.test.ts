@@ -90,6 +90,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
     stateMachines: () => 0,
     screenshotLinks: () => ({ unlinked: [], blocked: [] }),
     personalSkills: () => [],
+    reviewSync: () => undefined,
     ...overrides,
   };
   return { services, writes, warnings, calls };

@@ -13,6 +13,7 @@ import { count, parseOptions } from "./options";
 import { object, records } from "./packageJson";
 import { managedSkillNames, shadowingSkills } from "./personalSkills";
 import { type PushGateResult, strictFreshness } from "./pushGates";
+import { inspectReviewSync, type ReviewSyncHealth } from "./reviewSync";
 import { deployAll, secretsRoot } from "./secrets";
 import { listSweeps } from "./sweepLedger";
 import { knownCauses, recordResolution, retro } from "./sweepRetro";
@@ -96,6 +97,8 @@ export interface Services {
   screenshotLinks(root: string): ScreenshotLinks | undefined;
   /** Personal skills on this machine named like a skill the workspace's agent-tool manages; undefined when unreadable. */
   personalSkills(root: string): string[] | undefined;
+  /** Pending local review ledger events waiting to sync to private R2; undefined when telemetry sync is disabled. */
+  reviewSync(): ReviewSyncHealth | undefined;
 }
 
 function teardown(root: string, directory: string, apply: boolean): AgentToolTeardown {
@@ -312,6 +315,7 @@ const SERVICES: Services = {
       return undefined;
     }
   },
+  reviewSync: () => inspectReviewSync(),
 };
 
 /** The workspace, then every checkout present, or only the named checkouts. */
@@ -552,6 +556,7 @@ const COMMANDS = new Map<string, Handler>([
         running: teardownAll(workspaceTargets(root, manifest, []), directory => services.teardown(root, directory, false), false),
         screenshots: services.screenshotLinks(root),
         personalSkills: services.personalSkills(root),
+        reviewSync: services.reviewSync(),
         ...(remote && {
           discovery: planDiscovery(manifest, services.listOwnerRepos(manifest.discover)),
           defaultBranches: manifest.repos.filter(repo => statusOf(repo).present).map(repo => services.baseHealth(root, repo, checkoutPath(root, repo))),
