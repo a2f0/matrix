@@ -313,8 +313,9 @@ directories can make delegated agents stop for permission prompts.
    prunes the shipped branches; verify the local feature ref is gone unless the
    request keeps it. A checkout requiring an atomic lease keeps its stronger
    cleanup procedure. Prune ephemeral task worktrees and named sibling clones
-   after shipping, keeping standing checkouts (`<repo>`, `<repo>2`, ..., and
-   `checkouts/<name>`; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
+   after shipping, keeping standing checkouts (`<repo>`, `<repo>2`, ...,
+   `<repo>-hermes`, and `checkouts/<name>`;
+   [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
    Reinstall documented dependencies and hooks after returning to the default
    branch. If authorized, `bun run branches <repo...> --apply` prunes every
    orphaned branch there.
