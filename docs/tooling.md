@@ -609,8 +609,8 @@ named, non-numbered sibling clones (`<repo>-issue<N>`, `<repo>-<slug>`,
 `<repo>-<slug>-review`), along with temporary sibling runtime directories
 created strictly for them. Standing checkouts — the canonical `<repo>` clone, numbered sibling clones
 (`<repo>2`, `<repo>3`, ...), dedicated scheduled-job clones (`<repo>-hermes`),
-clones of other repositories, and `checkouts/<name>` inside a matrix workspace —
-stay intact and return to their updated default branch on `reset`.
+clones of other repositories, and `checkouts/<name>` inside a matrix
+workspace — stay intact and return to their updated default branch on `reset`.
 
 After a PR merges, prune every ephemeral checkout the session created for that
 work unless the user asked to keep it: remove an ephemeral linked worktree that

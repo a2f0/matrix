@@ -311,11 +311,10 @@ directories can make delegated agents stop for permission prompts.
 8. After the PRs merge, use the `reset` skill in each checkout, then run
    `bun run sync`. Its `agent-tool repo cleanup <pr> <shipped-head> --apply`
    prunes the shipped branches; verify the local feature ref is gone unless the
-   request keeps it. A checkout requiring an atomic lease keeps its stronger
-   cleanup procedure. Prune ephemeral task worktrees and named sibling clones
-   after shipping, keeping standing checkouts (`<repo>`, `<repo>2`, ...,
-   `<repo>-hermes`, and `checkouts/<name>`;
-   [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
+   request keeps it. Checkouts with an atomic lease keep their stronger
+   cleanup. Prune ephemeral worktrees and named sibling clones after shipping,
+   keeping standing checkouts (`<repo>`, `<repo>2`, ..., `<repo>-hermes`, and
+   `checkouts/<name>`; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
    Reinstall documented dependencies and hooks after returning to the default
    branch. If authorized, `bun run branches <repo...> --apply` prunes every
    orphaned branch there.

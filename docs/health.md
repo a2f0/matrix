@@ -163,22 +163,26 @@ night does not clean during the working day.
 Agent-review telemetry publishes on a nightly schedule too, as a Hermes
 `--no-agent` cron job running `~/.hermes/scripts/tearleads-reviews-metrics.sh`
 against two dedicated standing clones (`~/github/matrix-hermes` and
-`~/github/tearleads-hermes`) that stay clean on `main`. With each clone's
-pinned Bun from `.mise.toml` first on `PATH`, the script refuses dirty trees or
-other branches, fast-forwards both clones, runs `bun install --frozen-lockfile`
-in each, uploads pending local review events with
-`bun run agent-tool reviews sync --json`, pulls R2 and joins public PR metadata
-with `bun run reviews:report --r2-env-file` (passing the read-only
-`../matrix-secrets/tearleads/prod/reviews-reader.env` file owned by `tearleads`'s
-reviews stack) to refresh `../matrix-artifacts/reviews/summary.json`, deploys
-`metrics.tearleads.com` from the `tearleads` clone with
-`./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, checks
-reachability and metadata with `agent-tool seo probe --page metrics.tearleads.com /`,
-and verifies that the live HTML contains `id="section-reviews"` and the newly
-generated UTC timestamp from `reviews:report`. Any failure through
-`reviews:report` aborts before deployment so a failed pull never redeploys stale
-data; if a post-deploy check fails after Cloudflare publishes, the script
-reports it for follow-up inspection or redeployment. Because
-`deployProductionMetrics.sh` validates the summary schema and freshness and
-builds `packages/metrics` from clean `main` (which merges only through required
-CI), the job needs no agent session or pull request.
+`~/github/tearleads-hermes`, with `.secrets`
+[linked](secrets.md#linking-a-clone)) that stay clean on `main`, with each
+clone's pinned Bun from `.mise.toml` first on `PATH`:
+
+1. **Before deploy (any failure aborts before deployment so stale data is never
+   republished):** refuse dirty trees or non-`main` branches, fast-forward both
+   clones and run `bun install --frozen-lockfile` in each, upload pending local
+   review events with `bun run agent-tool reviews sync --json`, and refresh
+   `../matrix-artifacts/reviews/summary.json` with
+   `bun run reviews:report --r2-env-file` pointing at
+   `../matrix-secrets/tearleads/prod/reviews-reader.env`.
+2. **Deploy:** from `~/github/tearleads-hermes`, run
+   `./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, which
+   validates the summary schema and freshness and builds `packages/metrics` from
+   clean `main` (which merges only through required CI).
+3. **After deploy (failures report for follow-up inspection or redeployment):**
+   check reachability and metadata with
+   `agent-tool seo probe --page metrics.tearleads.com /` and verify that the
+   live HTML contains `id="section-reviews"` and the newly generated UTC
+   timestamp from `reviews:report`.
+
+Because this writes outside Git and publishes directly from clean `main`, it
+needs no agent session or pull request.
