@@ -6,6 +6,7 @@ import { countDays, type DayCount, includingWorkspace, matrixScope } from "../..
 import { checkoutStatus, notReady } from "../../../src/checkouts";
 import { gitOutput } from "../../../src/git";
 import { checkoutPath, cloneUrl, loadManifest } from "../../../src/manifest";
+import { TRAFFIC_FILE } from "../traffic/history";
 import {
   datesToCount,
   HISTORY_FILE,
@@ -29,16 +30,21 @@ repository's web page renders. The first run counts the last 53 weeks; --since
 also counts every day from that date. --timezone sets the calendar of a new
 history (default: this machine's).
 It writes into the checkout of <owner>/<owner> from matrix.json only when that
-checkout is ready, as bun run status reports it, apart from changes to the file
-a run writes; --profile writes into another directory as it is.
+checkout is ready, as bun run status reports it, apart from changes to the
+files this and bun run traffic write; --profile writes into another directory
+as it is.
 Requires an authenticated gh CLI. Prints JSON; progress goes to stderr.
 `;
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 
-/** Whether a run writes `file`, which is only the history. */
+/**
+ * Whether `file` is one the workspace's report scripts write into the profile
+ * checkout: this history or `bun run traffic`'s, so either runs after the other
+ * before both ship.
+ */
 function isGenerated(file: string): boolean {
-  return file === HISTORY_FILE;
+  return file === HISTORY_FILE || file === TRAFFIC_FILE;
 }
 
 /** The space-separated field where each kind of version 2 porcelain entry starts its path. */
