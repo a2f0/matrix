@@ -39,8 +39,8 @@ function main(args: string[]) {
   const profile = values.profile ? path.resolve(values.profile) : profileCheckout(ROOT, repos, workspace);
   const file = path.join(profile, TRAFFIC_FILE);
   const stored = existsSync(file) ? parseTraffic(readFileSync(file, "utf8"), file) : null;
-  const asOf = new Date().toISOString();
-  if (stored && stored.asOf > asOf) throw new Error(`${TRAFFIC_FILE} was fetched at ${stored.asOf}, after now (${asOf}); check this machine's clock.`);
+  if (stored && Date.parse(stored.asOf) > Date.now())
+    throw new Error(`${TRAFFIC_FILE} was fetched at ${stored.asOf}, after now (${new Date().toISOString()}); check this machine's clock.`);
   const fetched = new Map<string, Map<string, DayTraffic>>();
   for (const repo of includingWorkspace(repos, workspace)) {
     const days = fetchViews(repo);
@@ -48,14 +48,16 @@ function main(args: string[]) {
     console.error(`${repo}: ${plural(uniques, "daily unique visitor")} over ${plural(days.size, "day")}`);
     fetched.set(repo, days);
   }
+  // Taken after every fetch, so a run that crosses UTC midnight still covers the newest day GitHub reported.
+  const asOf = new Date().toISOString();
   const traffic = recordTraffic(stored, asOf, fetched);
   mkdirSync(path.dirname(file), { recursive: true });
   // Replace the file whole, so an interrupted run leaves the previous history.
   writeFileSync(`${file}.tmp`, serializeTraffic(traffic));
   renameSync(`${file}.tmp`, file);
   const dates = [...new Set([...fetched.values()].flatMap(days => [...days.keys()]))].sort();
-  const totals = dates
-    .flatMap(date => Object.values(traffic.days[date] ?? {}))
+  const totals = [...fetched.values()]
+    .flatMap(days => [...days.values()])
     .reduce((total, day) => ({ views: total.views + day.views, uniques: total.uniques + day.uniques }), { views: 0, uniques: 0 });
   console.log(
     JSON.stringify({ profile, asOf, repositories: fetched.size, fetched: { first: dates[0], last: dates.at(-1), days: dates.length, ...totals } }, null, 2),
