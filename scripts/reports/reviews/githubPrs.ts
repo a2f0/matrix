@@ -16,10 +16,25 @@ export interface GitHubPrRecord {
   readonly commitOids: readonly string[];
 }
 
+export interface RepoPrFetchResult {
+  readonly isPrivate: boolean;
+  readonly prs: readonly GitHubPrRecord[];
+}
+
 export interface PrMatchMap {
   readonly runsByPr: ReadonlyMap<string, PairedReviewRun[]>;
   readonly carriedByPr: ReadonlyMap<string, RawCarriedEvent[]>;
   readonly prsByKey: ReadonlyMap<string, GitHubPrRecord>;
+}
+
+interface GraphqlPageInfo {
+  readonly hasNextPage: boolean;
+  readonly endCursor: string | null;
+}
+
+interface GraphqlCommitsConnection {
+  readonly pageInfo: GraphqlPageInfo;
+  readonly nodes: Array<{ readonly commit: { readonly oid: string } }>;
 }
 
 interface GraphqlPrNode {
@@ -32,15 +47,16 @@ interface GraphqlPrNode {
   readonly updatedAt: string;
   readonly headRefName: string;
   readonly headRefOid: string;
-  readonly commits: { readonly nodes: Array<{ readonly commit: { readonly oid: string } }> };
+  readonly commits: GraphqlCommitsConnection;
 }
 
 interface GraphqlPrPage {
-  readonly pageInfo: { readonly hasNextPage: boolean; readonly endCursor: string | null };
+  readonly pageInfo: GraphqlPageInfo;
   readonly nodes: GraphqlPrNode[];
 }
 
-export type FetchRepoPrs = (repo: string, sinceIso: string) => GitHubPrRecord[];
+export type GraphqlRunner = (query: string) => Record<string, unknown>;
+export type FetchRepoPrs = (repo: string, sinceIso: string) => RepoPrFetchResult;
 
 const PRE_OPEN_WINDOW_MS = 14 * 24 * 3_600_000;
 const POST_CLOSE_SLACK_MS = 3_600_000;
@@ -49,29 +65,61 @@ function prKey(repo: string, number: number): string {
   return `${repo}#${number}`;
 }
 
-function queryPage(repo: string, cursor: string | null): GraphqlPrPage {
+function defaultGraphql(query: string): Record<string, unknown> {
+  const raw = JSON.parse(runGh(["api", "graphql", "-f", `query=${query}`])) as {
+    data?: Record<string, unknown>;
+    errors?: unknown[];
+  };
+  if (raw.errors?.length) throw new Error(`GitHub GraphQL error: ${JSON.stringify(raw.errors)}`);
+  if (!raw.data) throw new Error("GitHub returned no GraphQL data.");
+  return raw.data;
+}
+
+function queryPrPage(repo: string, cursor: string | null, runGraphql: GraphqlRunner): { isPrivate: boolean; page: GraphqlPrPage } {
   const [owner, name] = repo.split("/");
   const query = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+    isPrivate
     pullRequests(orderBy: {field: UPDATED_AT, direction: DESC}, first: 100, after: ${JSON.stringify(cursor)}) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number url state createdAt mergedAt closedAt updatedAt headRefName headRefOid
-        commits(first: 250) { nodes { commit { oid } } }
+        commits(first: 100) { pageInfo { hasNextPage endCursor } nodes { commit { oid } } }
       }
     }
   } }`;
-  const raw = JSON.parse(runGh(["api", "graphql", "-f", `query=${query}`])) as {
-    data?: { repository?: { pullRequests?: GraphqlPrPage } | null };
-    errors?: unknown[];
-  };
-  if (raw.errors?.length) throw new Error(`GitHub GraphQL error for ${repo}: ${JSON.stringify(raw.errors)}`);
-  const page = raw.data?.repository?.pullRequests;
-  if (!page) throw new Error(`GitHub repository '${repo}' pullRequests unavailable.`);
-  return page;
+  const data = runGraphql(query) as { repository?: { isPrivate?: boolean; pullRequests?: GraphqlPrPage } | null };
+  const repository = data.repository;
+  if (!repository?.pullRequests) throw new Error(`GitHub repository '${repo}' pullRequests unavailable.`);
+  return { isPrivate: repository.isPrivate !== false, page: repository.pullRequests };
 }
 
-function toPrRecord(repo: string, node: GraphqlPrNode): GitHubPrRecord {
+function fetchRemainingCommits(repo: string, prNumber: number, firstCursor: string, runGraphql: GraphqlRunner): string[] {
+  const [owner, name] = repo.split("/");
+  const oids: string[] = [];
+  let cursor: string | null = firstCursor;
+  while (cursor) {
+    const query = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+      pullRequest(number: ${prNumber}) {
+        commits(first: 100, after: ${JSON.stringify(cursor)}) {
+          pageInfo { hasNextPage endCursor }
+          nodes { commit { oid } }
+        }
+      }
+    } }`;
+    const data = runGraphql(query) as { repository?: { pullRequest?: { commits?: GraphqlCommitsConnection } } };
+    const conn = data.repository?.pullRequest?.commits;
+    if (!conn) break;
+    for (const entry of conn.nodes) oids.push(entry.commit.oid.toLowerCase());
+    cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+  }
+  return oids;
+}
+
+function toPrRecord(repo: string, node: GraphqlPrNode, runGraphql: GraphqlRunner): GitHubPrRecord {
   const commitOids = node.commits.nodes.map(entry => entry.commit.oid.toLowerCase());
+  if (node.commits.pageInfo.hasNextPage && node.commits.pageInfo.endCursor) {
+    commitOids.push(...fetchRemainingCommits(repo, node.number, node.commits.pageInfo.endCursor, runGraphql));
+  }
   const head = node.headRefOid.toLowerCase();
   if (head && !commitOids.includes(head)) commitOids.push(head);
   return {
@@ -89,20 +137,31 @@ function toPrRecord(repo: string, node: GraphqlPrNode): GitHubPrRecord {
   };
 }
 
-/** Fetch pull requests updated on or after `sinceIso` for one public repository via `gh`. */
-export function fetchRepoPrsViaGh(repo: string, sinceIso: string): GitHubPrRecord[] {
+function appendRecentPrs(repo: string, nodes: readonly GraphqlPrNode[], cutoffMs: number, runGraphql: GraphqlRunner, out: GitHubPrRecord[]): boolean {
+  let hitOlder = false;
+  for (const node of nodes) {
+    if (Date.parse(node.updatedAt) >= cutoffMs) out.push(toPrRecord(repo, node, runGraphql));
+    else hitOlder = true;
+  }
+  return hitOlder;
+}
+
+/**
+ * Fetch pull requests updated on or after `sinceIso` for one repository via `gh`
+ * GraphQL (`first: 100` with full pagination) and report `isPrivate` so callers
+ * enforce public visibility fail-closed.
+ */
+export function fetchRepoPrsViaGh(repo: string, sinceIso: string, runGraphql: GraphqlRunner = defaultGraphql): RepoPrFetchResult {
   const cutoffMs = Date.parse(sinceIso);
   const results: GitHubPrRecord[] = [];
   let cursor: string | null = null;
   do {
-    const page = queryPage(repo, cursor);
-    for (const node of page.nodes) {
-      if (Date.parse(node.updatedAt) >= cutoffMs) results.push(toPrRecord(repo, node));
-    }
-    if (page.nodes.some(node => Date.parse(node.updatedAt) < cutoffMs)) break;
+    const { isPrivate, page } = queryPrPage(repo, cursor, runGraphql);
+    if (isPrivate) return { isPrivate: true, prs: [] };
+    if (appendRecentPrs(repo, page.nodes, cutoffMs, runGraphql, results)) break;
     cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
   } while (cursor);
-  return results;
+  return { isPrivate: false, prs: results };
 }
 
 interface BranchWindow {

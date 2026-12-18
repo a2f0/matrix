@@ -1,13 +1,13 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { ReviewEffort, ReviewerName, ReviewVerdict } from "./schema";
+import { KNOWN_FAILURE_REASONS, type ReviewEffort, type ReviewerName, type ReviewVerdict } from "./schema";
 
 const ABANDONED_GRACE_MS = 60_000;
 const DATE_DIR_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_EVENT_BYTES = 1024 * 1024;
 const REVIEWERS = new Set<string>(["agy", "claude", "codex", "opencode"]);
 const EFFORTS = new Set<string>(["low", "medium", "high", "xhigh", "max"]);
-const VERDICTS = new Set<string>(["CLEAN", "MINOR", "MAJOR", "BLOCKER"]);
+const VERDICTS = new Set<string>(["CLEAN", "SUGGESTION", "MINOR", "MAJOR", "BLOCKER"]);
 const OID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
 interface RawStartedEvent {
@@ -135,7 +135,8 @@ function parseOutcome(raw: unknown): RawFinishedEvent["outcome"] | null {
     return { status: "reviewed", verdict: raw.verdict as ReviewVerdict };
   }
   if (raw.status === "failed" && typeof raw.reason === "string" && raw.reason.trim().length > 0) {
-    return { status: "failed", reason: raw.reason.trim() };
+    const trimmed = raw.reason.trim();
+    return { status: "failed", reason: KNOWN_FAILURE_REASONS.has(trimmed) ? trimmed : "internal" };
   }
   return null;
 }

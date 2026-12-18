@@ -26,6 +26,8 @@ matrix-artifacts/
     repository.json  The GitHub repository that owns the namespace
     .capture.lock    Present while a capture runs
     superseded/      Clones' older captures moved aside by link --supersede
+  reviews/           Pre-aggregated public review summary (not a repo namespace)
+    summary.json     Written atomically by `bun run reviews:report`
 ```
 
 It is not a Git repository and holds no secrets. Everything in it is

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -16,6 +16,7 @@ export interface ReviewSyncHealth {
   readonly oldestAgeHours: number | null;
   readonly stale: boolean;
   readonly lastSyncedAt: string | null;
+  readonly error?: string;
 }
 
 interface TelemetryReviewsTarget {
@@ -90,14 +91,23 @@ function readSyncedKeys(ledgerDir: string, target: TelemetryReviewsTarget): { ke
   }
 }
 
+function safeLstat(target: string): Stats | null {
+  try {
+    return lstatSync(target);
+  } catch {
+    return null;
+  }
+}
+
 function collectDayUnsyncedMtimes(dateDir: string, dateName: string, syncedKeys: ReadonlySet<string>): number[] {
-  if (!lstatSync(dateDir).isDirectory()) return [];
+  const dirStat = safeLstat(dateDir);
+  if (!dirStat?.isDirectory()) return [];
   const mtimes: number[] = [];
   for (const fileName of readdirSync(dateDir)) {
     if (!fileName.endsWith(".json")) continue;
     if (syncedKeys.has(path.join("v1", dateName, fileName))) continue;
-    const stat = lstatSync(path.join(dateDir, fileName));
-    if (stat.isFile()) mtimes.push(stat.mtimeMs);
+    const stat = safeLstat(path.join(dateDir, fileName));
+    if (stat?.isFile()) mtimes.push(stat.mtimeMs);
   }
   return mtimes;
 }
@@ -121,10 +131,21 @@ export function inspectReviewSync(env: NodeJS.ProcessEnv = process.env, nowMs: n
   const target = readEnabledTarget(telemetryConfigPath(env));
   if (!target) return undefined;
   const ledgerDir = reviewLedgerDir(env);
-  const { keys, lastSyncedAt } = readSyncedKeys(ledgerDir, target);
-  const mtimes = listUnsyncedEventMtimes(ledgerDir, keys);
-  const oldestMs = mtimes.length > 0 ? Math.min(...mtimes) : null;
-  const oldestAgeHours = oldestMs === null ? null : Math.max(0, Math.round(((nowMs - oldestMs) / MS_PER_HOUR) * 10) / 10);
-  const stale = mtimes.length > 0 && ((oldestAgeHours ?? 0) >= STALE_UNSYNCED_HOURS || mtimes.length >= STALE_UNSYNCED_COUNT);
-  return { bucket: target.bucket, pending: mtimes.length, oldestAgeHours, stale, lastSyncedAt };
+  try {
+    const { keys, lastSyncedAt } = readSyncedKeys(ledgerDir, target);
+    const mtimes = listUnsyncedEventMtimes(ledgerDir, keys);
+    const oldestMs = mtimes.length > 0 ? Math.min(...mtimes) : null;
+    const oldestAgeHours = oldestMs === null ? null : Math.max(0, Math.round(((nowMs - oldestMs) / MS_PER_HOUR) * 10) / 10);
+    const stale = mtimes.length > 0 && ((oldestAgeHours ?? 0) >= STALE_UNSYNCED_HOURS || mtimes.length >= STALE_UNSYNCED_COUNT);
+    return { bucket: target.bucket, pending: mtimes.length, oldestAgeHours, stale, lastSyncedAt };
+  } catch (error) {
+    return {
+      bucket: target.bucket,
+      pending: 0,
+      oldestAgeHours: null,
+      stale: false,
+      lastSyncedAt: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }

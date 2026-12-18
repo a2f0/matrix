@@ -6,24 +6,23 @@ import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/
 import { reviewLedgerDir } from "../../../src/reviewSync";
 import { buildPublicReviewsSummary } from "./aggregate";
 import { type FetchRepoPrs, fetchRepoPrsViaGh, type GitHubPrRecord } from "./githubPrs";
-import { loadReviewLedgers, type PairedReviewRun } from "./ledger";
+import { loadReviewLedgers, type PairedReviewRun, type RawCarriedEvent } from "./ledger";
 import { defaultReviewsCacheDir, mirrorSummaryToR2, pullReviewsFromR2, type R2PullResult, resolveR2PullTarget } from "./r2Pull";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
-const DEFAULT_OUT = path.resolve(ROOT, "..", "matrix-artifacts", "reviews", "summary.json");
 const LOOKBACK_SLACK_MS = 7 * 24 * 3_600_000;
 
 const USAGE = `Usage: bun run reviews:report [options]
 
 Aggregate immutable v1 agent-tool review ledger events (from private R2 cache
-and/or local XDG ledger), filter strictly to the matrix public-repo allowlist,
+and/or local XDG ledger), verify public repository visibility via GitHub,
 join GitHub PR metadata, and write summary.json outside Git for static bundling.
 
 Options:
-  --out <file>          Output summary.json path (default: ../matrix-artifacts/reviews/summary.json)
+  --out <file>          Output summary.json path (default: $MATRIX_ARTIFACTS_DIR/reviews/summary.json or ../matrix-artifacts/reviews/summary.json)
   --local-only          Skip R2 pull and aggregate from the local review ledger only
   --r2-only             Aggregate from the R2 cache directory only (requires R2 config)
-  --skip-github         Skip GitHub PR lookups via gh (recentPrs and round buckets stay empty)
+  --skip-github         Skip GitHub visibility & PR lookups via gh (offline tests only)
   --mirror-r2           Also upload summary.json to <prefix>/v1/summary.json in private R2
   --cache-dir <dir>     Local cache directory for pulled R2 events
   --ledger-dir <dir>    Local agent-tool review ledger directory
@@ -31,6 +30,11 @@ Options:
   --recent-limit <n>    Max recent PR rows to emit (default: 100)
   --help                Show this help
 `;
+
+export function defaultReviewsSummaryPath(env: NodeJS.ProcessEnv = process.env, root: string = ROOT): string {
+  const artifactsRoot = env.MATRIX_ARTIFACTS_DIR?.trim() ? path.resolve(env.MATRIX_ARTIFACTS_DIR.trim()) : path.resolve(root, "..", "matrix-artifacts");
+  return path.join(artifactsRoot, "reviews", "summary.json");
+}
 
 export interface GenerateReportOptions {
   readonly outPath: string;
@@ -84,35 +88,43 @@ function writeFileAtomic(targetPath: string, content: string): void {
   }
 }
 
-function earliestEventByRepo(runs: readonly PairedReviewRun[], allowed: ReadonlySet<string>): Map<string, string> {
-  const canonical = new Map<string, string>();
-  for (const repo of allowed) canonical.set(repo.toLowerCase(), repo);
+function recordEarliest(repoRaw: string | null, iso: string, canonical: ReadonlyMap<string, string>, earliest: Map<string, number>): void {
+  const repo = repoRaw ? canonical.get(repoRaw.toLowerCase()) : undefined;
+  if (!repo) return;
+  const ms = Date.parse(iso);
+  const prev = earliest.get(repo);
+  if (prev === undefined || ms < prev) earliest.set(repo, ms);
+}
+
+function earliestEventByRepo(runs: readonly PairedReviewRun[], carried: readonly RawCarriedEvent[], allowedRepos: readonly string[]): Map<string, string> {
+  const canonical = new Map<string, string>(allowedRepos.map(repo => [repo.toLowerCase(), repo]));
   const earliest = new Map<string, number>();
-  for (const run of runs) {
-    const repo = run.repo ? canonical.get(run.repo.toLowerCase()) : undefined;
-    if (!repo) continue;
-    const ms = Date.parse(run.startedAt);
-    const prev = earliest.get(repo);
-    if (prev === undefined || ms < prev) earliest.set(repo, ms);
-  }
+  for (const run of runs) recordEarliest(run.repo, run.startedAt, canonical, earliest);
+  for (const item of carried) recordEarliest(item.repo, item.at, canonical, earliest);
   const out = new Map<string, string>();
   for (const [repo, ms] of earliest) out.set(repo, new Date(ms - LOOKBACK_SLACK_MS).toISOString());
   return out;
 }
 
-function collectGitHubPrs(
+function collectVerifiedPublicPrs(
   runs: readonly PairedReviewRun[],
+  carried: readonly RawCarriedEvent[],
   allowedRepos: readonly string[],
   fetchRepoPrs: FetchRepoPrs,
   skipGithub: boolean,
-): GitHubPrRecord[] {
-  if (skipGithub) return [];
-  const sinceByRepo = earliestEventByRepo(runs, new Set(allowedRepos));
+): { publicRepos: string[]; prs: GitHubPrRecord[] } {
+  if (skipGithub) return { publicRepos: [...allowedRepos], prs: [] };
+  const sinceByRepo = earliestEventByRepo(runs, carried, allowedRepos);
+  const publicRepos: string[] = [];
   const prs: GitHubPrRecord[] = [];
   for (const [repo, sinceIso] of [...sinceByRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    prs.push(...fetchRepoPrs(repo, sinceIso));
+    const fetched = fetchRepoPrs(repo, sinceIso);
+    // Fail closed: exclude any repository GitHub does not confirm as public.
+    if (fetched.isPrivate) continue;
+    publicRepos.push(repo);
+    prs.push(...fetched.prs);
   }
-  return prs;
+  return { publicRepos, prs };
 }
 
 function resolveReportDirs(
@@ -131,20 +143,35 @@ function resolveReportDirs(
   return { cacheDir, ledgerDir, target };
 }
 
+async function pullCheckedR2(target: ReturnType<typeof resolveR2PullTarget>, cacheDir: string): Promise<R2PullResult | null> {
+  if (!target) return null;
+  const r2Pull = await pullReviewsFromR2(target, cacheDir);
+  if (r2Pull.errors.length > 0) {
+    throw new Error(`Refusing to publish partial report after ${r2Pull.errors.length} R2 download failure(s): ${r2Pull.errors[0]}`);
+  }
+  return r2Pull;
+}
+
 /** Generate and atomically write the public `summary.json` artifact. */
 export async function generateReviewsReport(options: GenerateReportOptions): Promise<GenerateReportReceipt> {
   const env = options.env ?? process.env;
   const { cacheDir, ledgerDir, target } = resolveReportDirs(options, env);
-  const r2Pull = target ? await pullReviewsFromR2(target, cacheDir) : null;
-  const dirs = [...(r2Pull ? [cacheDir] : []), ...(options.r2Only ? [] : [ledgerDir])];
+  const r2Pull = await pullCheckedR2(target, cacheDir);
+  const dirs = [...(r2Pull ? [r2Pull.cacheDir] : []), ...(options.r2Only ? [] : [ledgerDir])];
 
   const now = options.now ?? new Date();
   const loaded = loadReviewLedgers(dirs, now.getTime());
-  const prs = collectGitHubPrs(loaded.runs, options.allowedRepos, options.fetchRepoPrs ?? fetchRepoPrsViaGh, options.skipGithub ?? false);
+  const { publicRepos, prs } = collectVerifiedPublicPrs(
+    loaded.runs,
+    loaded.carried,
+    options.allowedRepos,
+    options.fetchRepoPrs ?? fetchRepoPrsViaGh,
+    options.skipGithub ?? false,
+  );
   const built = buildPublicReviewsSummary({
     runs: loaded.runs,
     carried: loaded.carried,
-    allowedRepos: options.allowedRepos,
+    allowedRepos: publicRepos,
     prs,
     generatedAt: now.toISOString(),
     recentLimit: options.recentLimit,
@@ -184,7 +211,7 @@ function parsePositiveInt(raw: string | undefined, flag: string): number | undef
   return Number(raw);
 }
 
-export async function run(argv: string[]): Promise<number> {
+async function runInner(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
@@ -212,7 +239,7 @@ export async function run(argv: string[]): Promise<number> {
   const { repos, workspace } = matrixScope(ROOT);
   const allowedRepos = includingWorkspace(repos, workspace);
   const receipt = await generateReviewsReport({
-    outPath: values.out ? path.resolve(values.out) : DEFAULT_OUT,
+    outPath: values.out ? path.resolve(values.out) : defaultReviewsSummaryPath(),
     allowedRepos,
     localOnly: values["local-only"],
     r2Only: values["r2-only"],
@@ -225,4 +252,13 @@ export async function run(argv: string[]): Promise<number> {
   });
   process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
   return 0;
+}
+
+export async function run(argv: string[]): Promise<number> {
+  try {
+    return await runInner(argv);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
 }

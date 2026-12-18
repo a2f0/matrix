@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildPublicReviewsSummary } from "../scripts/reports/reviews/aggregate";
-import type { GitHubPrRecord } from "../scripts/reports/reviews/githubPrs";
+import { fetchRepoPrsViaGh, type GitHubPrRecord } from "../scripts/reports/reviews/githubPrs";
 import { loadReviewLedgers } from "../scripts/reports/reviews/ledger";
-import { pullReviewsFromR2, resolveR2PullTarget } from "../scripts/reports/reviews/r2Pull";
-import { generateReviewsReport } from "../scripts/reports/reviews/report";
+import { pullReviewsFromR2, resolveR2PullTarget, scopedCacheDir } from "../scripts/reports/reviews/r2Pull";
+import { defaultReviewsSummaryPath, generateReviewsReport } from "../scripts/reports/reviews/report";
 import { assertPublicSummarySafe } from "../scripts/reports/reviews/schema";
 import { inspectReviewSync } from "./reviewSync";
 
@@ -107,7 +107,13 @@ function listBucketXml(bucket: string, keyPrefix: string, objects: Map<string, s
   return new Response(xml, { status: 200, headers: { "Content-Type": "application/xml" } });
 }
 
-function startMockS3(bucket: string) {
+function getObjectResponse(key: string, objects: Map<string, string>, failGetKeys: ReadonlySet<string>): Response {
+  if (failGetKeys.has(key)) return new Response("InternalError", { status: 500 });
+  const body = objects.get(key);
+  return body === undefined ? new Response("NoSuchKey", { status: 404 }) : new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+}
+
+function startMockS3(bucket: string, failGetKeys: ReadonlySet<string> = new Set()) {
   const objects = new Map<string, string>();
   let getCount = 0;
   const server = Bun.serve({
@@ -123,10 +129,7 @@ function startMockS3(bucket: string) {
       if (req.method !== "GET") return new Response("MethodNotAllowed", { status: 405 });
       if (url.searchParams.get("list-type") === "2") return listBucketXml(bucket, url.searchParams.get("prefix") ?? "", objects);
       getCount += 1;
-      const body = objects.get(key);
-      return body === undefined
-        ? new Response("NoSuchKey", { status: 404 })
-        : new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+      return getObjectResponse(key, objects, failGetKeys);
     },
   });
   servers.push(server);
@@ -355,4 +358,198 @@ test("inspectReviewSync reports disabled, fresh, and stale unsynced ledger event
     }),
   );
   expect(inspectReviewSync(env, nowMs)).toMatchObject({ pending: 0, stale: false, oldestAgeHours: null });
+});
+
+test("accepts SUGGESTION verdicts, sanitizes unknown failure reasons, and enforces closed reason set", () => {
+  const ledgerDir = makeTempDir();
+  writeEvent(ledgerDir, "2026-12-18", "sug-1.started.json", started("sug-1"));
+  writeEvent(ledgerDir, "2026-12-18", "sug-1.finished.json", finished("sug-1", { outcome: { status: "reviewed", verdict: "SUGGESTION" } }));
+  writeEvent(ledgerDir, "2026-12-18", "fail-1.started.json", started("fail-1", { headCommit: HEAD_2 }));
+  writeEvent(ledgerDir, "2026-12-18", "fail-1.finished.json", finished("fail-1", { outcome: { status: "failed", reason: "leaked-custom-error-text" } }));
+
+  const loaded = loadReviewLedgers([ledgerDir], Date.parse("2026-12-18T12:00:00.000Z"));
+  const { summary } = buildPublicReviewsSummary({
+    runs: loaded.runs,
+    carried: [],
+    allowedRepos: ["a2f0/agent-tool"],
+    prs: [],
+    generatedAt: "2026-12-18T12:00:00.000Z",
+  });
+  expect(summary.totals.reviewed).toBe(1);
+  expect(summary.totals.abandoned).toBe(0);
+  expect(summary.totals.failed).toBe(1);
+  expect(summary.failuresByReason).toEqual({ internal: 1 });
+  expect(() => assertPublicSummarySafe({ ...summary, failuresByReason: { "arbitrary-text": 1 } }, new Set(["a2f0/agent-tool"]))).toThrow(
+    /Unknown failure reason/,
+  );
+});
+
+test("fetchRepoPrsViaGh paginates PRs and commits under GraphQL first:100 limit and excludes private repos", () => {
+  const queries: string[] = [];
+  const publicResult = fetchRepoPrsViaGh("a2f0/agent-tool", "2026-12-01T00:00:00.000Z", query => {
+    queries.push(query);
+    expect(query).not.toContain("first: 250");
+    if (query.includes("pullRequest(number: 5)")) {
+      return {
+        repository: {
+          pullRequest: {
+            commits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ commit: { oid: HEAD_2 } }] },
+          },
+        },
+      };
+    }
+    if (query.includes('after: "pr-page-2"')) {
+      return {
+        repository: {
+          isPrivate: false,
+          pullRequests: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                number: 4,
+                url: "https://github.com/a2f0/agent-tool/pull/4",
+                state: "MERGED",
+                createdAt: "2026-12-10T00:00:00.000Z",
+                mergedAt: "2026-12-10T01:00:00.000Z",
+                closedAt: "2026-12-10T01:00:00.000Z",
+                updatedAt: "2026-12-10T01:00:00.000Z",
+                headRefName: "feat/four",
+                headRefOid: HEAD_4,
+                commits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ commit: { oid: HEAD_4 } }] },
+              },
+            ],
+          },
+        },
+      };
+    }
+    return {
+      repository: {
+        isPrivate: false,
+        pullRequests: {
+          pageInfo: { hasNextPage: true, endCursor: "pr-page-2" },
+          nodes: [
+            {
+              number: 5,
+              url: "https://github.com/a2f0/agent-tool/pull/5",
+              state: "MERGED",
+              createdAt: "2026-12-18T00:00:00.000Z",
+              mergedAt: "2026-12-18T01:00:00.000Z",
+              closedAt: "2026-12-18T01:00:00.000Z",
+              updatedAt: "2026-12-18T01:00:00.000Z",
+              headRefName: "feat/five",
+              headRefOid: HEAD_3,
+              commits: { pageInfo: { hasNextPage: true, endCursor: "c-2" }, nodes: [{ commit: { oid: HEAD_1 } }] },
+            },
+          ],
+        },
+      },
+    };
+  });
+
+  expect(publicResult.isPrivate).toBe(false);
+  expect(publicResult.prs.map(pr => pr.number)).toEqual([5, 4]);
+  expect(publicResult.prs[0]!.commitOids).toEqual([HEAD_1, HEAD_2, HEAD_3]);
+  expect(queries).toHaveLength(3);
+
+  const privateResult = fetchRepoPrsViaGh("a2f0/secret", "2026-12-01T00:00:00.000Z", () => ({
+    repository: { isPrivate: true, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+  }));
+  expect(privateResult).toEqual({ isPrivate: true, prs: [] });
+});
+
+test("generateReviewsReport enforces GitHub public visibility, fails on R2 download errors, isolates cache per target, and honors MATRIX_ARTIFACTS_DIR", async () => {
+  const dir = makeTempDir();
+  const ledgerDir = path.join(dir, "ledger");
+  const outPath = path.join(dir, "out", "summary.json");
+  writeEvent(ledgerDir, "2026-12-18", "pub.started.json", started("pub", { repo: "a2f0/agent-tool" }));
+  writeEvent(ledgerDir, "2026-12-18", "pub.finished.json", finished("pub"));
+  writeEvent(ledgerDir, "2026-12-18", "priv.started.json", started("priv", { repo: "a2f0/accidentally-private", headCommit: HEAD_4 }));
+  writeEvent(ledgerDir, "2026-12-18", "priv.finished.json", finished("priv"));
+
+  const receipt = await generateReviewsReport({
+    outPath,
+    allowedRepos: ["a2f0/agent-tool", "a2f0/accidentally-private"],
+    localOnly: true,
+    ledgerDir,
+    fetchRepoPrs: repo =>
+      repo === "a2f0/accidentally-private"
+        ? { isPrivate: true, prs: [] }
+        : {
+            isPrivate: false,
+            prs: [
+              {
+                repo,
+                number: 99,
+                url: `https://github.com/${repo}/pull/99`,
+                state: "MERGED",
+                createdAt: "2026-12-18T09:50:00.000Z",
+                mergedAt: "2026-12-18T10:30:00.000Z",
+                closedAt: "2026-12-18T10:30:00.000Z",
+                updatedAt: "2026-12-18T10:30:00.000Z",
+                headRefName: "feat/demo",
+                headRefOid: HEAD_1,
+                commitOids: [HEAD_1],
+              },
+            ],
+          },
+    now: new Date("2026-12-18T12:00:00.000Z"),
+  });
+  expect(receipt.repositories).toEqual(["a2f0/agent-tool"]);
+  expect(receipt.totals.matchedPrs).toBe(1);
+  expect(receipt.droppedRuns).toBe(1);
+
+  expect(() => resolveR2PullTarget({ env: {}, envFile: path.join(dir, "missing.env") })).toThrow(/R2 env file not found/);
+
+  const failKey = "reviews/v1/events/2026-12-18/fail-get.started.json";
+  const flakyMock = startMockS3("tearleads-reviews-prod", new Set([failKey]));
+  flakyMock.objects.set(failKey, JSON.stringify(started("fail-get")));
+  const brokenOut = path.join(dir, "out", "broken.json");
+  await expect(
+    generateReviewsReport({
+      outPath: brokenOut,
+      allowedRepos: ["a2f0/agent-tool"],
+      r2Only: true,
+      skipGithub: true,
+      cacheDir: path.join(dir, "cache"),
+      ledgerDir,
+      env: {
+        AGENT_TOOL_REVIEWS_R2_BUCKET: "tearleads-reviews-prod",
+        AGENT_TOOL_REVIEWS_R2_ENDPOINT: flakyMock.endpoint,
+        AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID: "k",
+        AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY: "s",
+      },
+    }),
+  ).rejects.toThrow(/R2 download failure/);
+  expect(existsSync(brokenOut)).toBe(false);
+
+  const dirA = scopedCacheDir(path.join(dir, "c"), {
+    bucket: "b1",
+    endpoint: "https://e",
+    region: "auto",
+    prefix: "p1",
+    accessKeyId: "k",
+    secretAccessKey: "s",
+  });
+  const dirB = scopedCacheDir(path.join(dir, "c"), {
+    bucket: "b1",
+    endpoint: "https://e",
+    region: "auto",
+    prefix: "p2",
+    accessKeyId: "k",
+    secretAccessKey: "s",
+  });
+  expect(dirA).not.toBe(dirB);
+  expect(defaultReviewsSummaryPath({ MATRIX_ARTIFACTS_DIR: "/tmp/custom-artifacts" })).toBe("/tmp/custom-artifacts/reviews/summary.json");
+
+  const lockedLedger = path.join(dir, "locked");
+  mkdirSync(path.join(lockedLedger, "v1"), { recursive: true });
+  chmodSync(path.join(lockedLedger, "v1"), 0o000);
+  const cfg = path.join(dir, "locked-telemetry.json");
+  writeFileSync(cfg, JSON.stringify({ schemaVersion: 1, reviews: { enabled: true, bucket: "b", endpoint: "https://e.example" } }));
+  try {
+    const syncState = inspectReviewSync({ AGENT_TOOL_REVIEWS_DIR: lockedLedger, AGENT_TOOL_TELEMETRY_CONFIG: cfg });
+    expect(syncState?.error).toBeDefined();
+  } finally {
+    chmodSync(path.join(lockedLedger, "v1"), 0o700);
+  }
 });

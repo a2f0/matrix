@@ -2,8 +2,24 @@ export const PUBLIC_REVIEWS_SCHEMA_VERSION = 1 as const;
 
 export type ReviewerName = "agy" | "claude" | "codex" | "opencode";
 export type ReviewEffort = "low" | "medium" | "high" | "xhigh" | "max";
-export type ReviewVerdict = "CLEAN" | "MINOR" | "MAJOR" | "BLOCKER";
+export type ReviewVerdict = "CLEAN" | "SUGGESTION" | "MINOR" | "MAJOR" | "BLOCKER";
 export type PrState = "OPEN" | "MERGED" | "CLOSED";
+
+export const KNOWN_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "timeout",
+  "quota",
+  "auth",
+  "service-error",
+  "invalid-request",
+  "context-limit",
+  "output-limit",
+  "reviewer-unavailable",
+  "degenerate-output",
+  "interrupted",
+  "head-moved",
+  "reviewer-exit",
+  "internal",
+]);
 
 export interface PublicAgentToolVersionCoverage {
   readonly liveRuns: number;
@@ -175,6 +191,14 @@ function assertAllowedPr(pr: PublicReviewedPr, allowedRepos: ReadonlySet<string>
   if (!pr.url.startsWith(expectedPrefix)) throw new Error(`Unexpected PR URL '${pr.url}' for ${pr.repo}.`);
 }
 
+function assertAllowedFailureReasons(failuresByReason: Readonly<Record<string, number>>): void {
+  for (const reason of Object.keys(failuresByReason)) {
+    if (!KNOWN_FAILURE_REASONS.has(reason)) {
+      throw new Error(`Unknown failure reason '${reason}' in public summary failuresByReason.`);
+    }
+  }
+}
+
 /**
  * Validate a public reviews summary against the closed public field allowlist
  * and strict public-repository allowlist before publishing or writing to disk.
@@ -191,6 +215,7 @@ export function assertPublicSummarySafe(summary: PublicReviewsSummary, allowedRe
   }
   for (const group of summary.groups) assertExactKeys(group, GROUP_KEYS, "groups[]");
   for (const day of summary.daily) assertExactKeys(day, DAY_KEYS, "daily[]");
+  assertAllowedFailureReasons(summary.failuresByReason);
   for (const bucket of summary.blockingByRound) assertExactKeys(bucket, ROUND_KEYS, "blockingByRound[]");
   for (const pr of summary.recentPrs) assertAllowedPr(pr, allowedRepos);
 }

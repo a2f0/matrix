@@ -115,9 +115,11 @@ function gib(bytes: number): string {
 }
 
 function reviewSyncSuggestion(sync: ReviewSyncHealth | undefined): string[] {
-  if (!sync?.stale) return [];
+  if (!sync) return [];
+  if (sync.error) return [`Check local review ledger sync state for ${sync.bucket}: ${sync.error}.`];
+  if (!sync.stale) return [];
   const age = sync.oldestAgeHours !== null ? ` (oldest ${Math.floor(sync.oldestAgeHours)}h ago)` : "";
-  return [`Sync ${plural(sync.pending, "pending review ledger event")} to ${sync.bucket}${age}.`];
+  return [`Sync ${plural(sync.pending, "pending review ledger event")} to ${sync.bucket}${age} via agent-tool reviews sync.`];
 }
 
 /**
@@ -320,6 +322,7 @@ function personalSkillsLine(paths: string[]): string {
 }
 
 function reviewSyncLine(sync: ReviewSyncHealth): string {
+  if (sync.error) return `- Review sync (${sync.bucket}): unreadable (${sync.error}).`;
   if (sync.pending === 0) return `- Review sync (${sync.bucket}): up to date.`;
   const age = sync.oldestAgeHours !== null ? `, oldest ${Math.floor(sync.oldestAgeHours)}h ago` : "";
   return `- Review sync (${sync.bucket}): ${plural(sync.pending, "pending event")}${age}${sync.stale ? " (stale)" : ""}.`;

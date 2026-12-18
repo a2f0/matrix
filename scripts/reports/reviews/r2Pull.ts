@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -59,9 +59,12 @@ function parseSimpleEnvFile(source: string): Record<string, string> {
   return out;
 }
 
-function readEnvFileValues(filePath: string | undefined): Record<string, string> {
-  if (!filePath || !existsSync(filePath)) return {};
-  if (!lstatSync(filePath).isFile()) return {};
+function readEnvFileValues(filePath: string | undefined, required: boolean): Record<string, string> {
+  if (!filePath) return {};
+  if (!existsSync(filePath) || !lstatSync(filePath).isFile()) {
+    if (required) throw new Error(`R2 env file not found or not a regular file: '${filePath}'.`);
+    return {};
+  }
   return parseSimpleEnvFile(readFileSync(filePath, "utf8"));
 }
 
@@ -129,7 +132,8 @@ function pickSetting(env: NodeJS.ProcessEnv, fileVals: Record<string, string>, n
 export function resolveR2PullTarget(options: { env?: NodeJS.ProcessEnv; envFile?: string } = {}): R2PullTarget | null {
   const env = options.env ?? process.env;
   const defaults = readTelemetryR2Defaults(env);
-  const fileVals = readEnvFileValues(options.envFile ?? env.AGENT_TOOL_REVIEWS_R2_ENV_FILE ?? defaults.envFile);
+  const explicitFile = options.envFile ?? env.AGENT_TOOL_REVIEWS_R2_ENV_FILE?.trim();
+  const fileVals = readEnvFileValues(explicitFile || defaults.envFile, Boolean(explicitFile));
 
   const bucket = pickSetting(env, fileVals, "AGENT_TOOL_REVIEWS_R2_BUCKET", defaults.bucket);
   const endpoint = pickSetting(env, fileVals, "AGENT_TOOL_REVIEWS_R2_ENDPOINT", defaults.endpoint).replace(/\/+$/, "");
@@ -197,8 +201,15 @@ async function downloadOne(client: S3Client, item: { key: string; dest: string }
   }
 }
 
+/** Return a target-scoped cache subdirectory so switching buckets or prefixes never mixes events. */
+export function scopedCacheDir(baseCacheDir: string, target: R2PullTarget): string {
+  const hash = createHash("sha256").update(`${target.endpoint}\0${target.bucket}\0${target.prefix}`).digest("hex").slice(0, 16);
+  return path.join(baseCacheDir, hash);
+}
+
 /** Incrementally download any uncached immutable v1 review event files from private R2. */
-export async function pullReviewsFromR2(target: R2PullTarget, cacheDir: string): Promise<R2PullResult> {
+export async function pullReviewsFromR2(target: R2PullTarget, baseCacheDir: string): Promise<R2PullResult> {
+  const cacheDir = scopedCacheDir(baseCacheDir, target);
   const client = makeClient(target);
   const remoteKeys = await listRemoteKeys(client, target.prefix);
   const missing: Array<{ key: string; dest: string }> = [];

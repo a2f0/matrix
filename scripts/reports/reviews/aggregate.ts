@@ -16,7 +16,7 @@ import {
   type ReviewVerdict,
 } from "./schema";
 
-const VERDICT_RANK: Readonly<Record<ReviewVerdict, number>> = { CLEAN: 0, MINOR: 1, MAJOR: 2, BLOCKER: 3 };
+const VERDICT_RANK: Readonly<Record<ReviewVerdict, number>> = { CLEAN: 0, SUGGESTION: 1, MINOR: 2, MAJOR: 3, BLOCKER: 4 };
 const DEFAULT_RECENT_PR_LIMIT = 100;
 
 export interface BuildSummaryOptions {

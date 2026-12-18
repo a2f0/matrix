@@ -352,8 +352,19 @@ test("surfaces stale unsynced review ledger events in health suggestions and mar
     reviewSync: { bucket: "tearleads-reviews-prod", pending: 5, oldestAgeHours: 30.4, stale: true, lastSyncedAt: null },
   });
   expect(stale.ok).toBe(false);
-  expect(stale.suggestions).toEqual(["Sync 5 pending review ledger events to tearleads-reviews-prod (oldest 30h ago)."]);
+  expect(stale.suggestions).toEqual(["Sync 5 pending review ledger events to tearleads-reviews-prod (oldest 30h ago) via agent-tool reviews sync."]);
   expect(markdownHealth(stale)).toContain("- Review sync (tearleads-reviews-prod): 5 pending events, oldest 30h ago (stale).");
+
+  const unreadable = assessHealth({
+    statuses: [status("a2f0/one")],
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+    reviewSync: { bucket: "tearleads-reviews-prod", pending: 0, oldestAgeHours: null, stale: false, lastSyncedAt: null, error: "EACCES" },
+  });
+  expect(unreadable.ok).toBe(false);
+  expect(unreadable.suggestions).toEqual(["Check local review ledger sync state for tearleads-reviews-prod: EACCES."]);
+  expect(markdownHealth(unreadable)).toContain("- Review sync (tearleads-reviews-prod): unreadable (EACCES).");
 
   const fresh = assessHealth({
     statuses: [status("a2f0/one")],

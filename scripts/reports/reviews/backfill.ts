@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { includingWorkspace } from "../../../skills/merged-commits/scripts/github";
 import { git } from "../../../src/git";
 import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
+import { reviewLedgerDir } from "../../../src/reviewSync";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 const REVIEWERS = new Set(["agy", "claude", "codex", "opencode"]);
@@ -130,14 +131,7 @@ interface TranscriptScanState {
   unlinked: number;
 }
 
-/** Resolve the default local review ledger directory matching agent-tool. */
-function defaultLedgerDir(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.AGENT_TOOL_REVIEWS_DIR?.trim();
-  if (override) return path.resolve(override);
-  const xdg = env.XDG_STATE_HOME;
-  const base = xdg && path.isAbsolute(xdg) ? xdg : path.join(env.HOME || homedir(), ".local", "state");
-  return path.join(base, "agent-tool", "reviews");
-}
+const defaultLedgerDir = reviewLedgerDir;
 
 function defaultSources(home: string = homedir()): string[] {
   const resolved = new Set<string>();
