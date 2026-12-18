@@ -163,6 +163,9 @@ export async function generateReviewsReport(options: GenerateReportOptions): Pro
 
   const now = options.now ?? new Date();
   const loaded = loadReviewLedgers(dirs, now.getTime());
+  if (loaded.eventFilesRead === 0) {
+    throw new Error("Refusing to overwrite summary.json: no review ledger events were found.");
+  }
   const { publicRepos, prs } = collectVerifiedPublicPrs(
     loaded.runs,
     loaded.carried,

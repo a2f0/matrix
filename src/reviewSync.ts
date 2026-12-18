@@ -53,22 +53,30 @@ function trimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function parseEnabledTarget(raw: unknown): TelemetryReviewsTarget | undefined {
-  if (!isRecord(raw) || raw.schemaVersion !== 1 || !isRecord(raw.reviews) || raw.reviews.enabled !== true) return undefined;
+type ParsedTargetResult =
+  | { readonly status: "disabled" }
+  | { readonly status: "error"; readonly message: string }
+  | { readonly status: "enabled"; readonly target: TelemetryReviewsTarget };
+
+function parseEnabledTarget(raw: unknown): ParsedTargetResult {
+  if (!isRecord(raw) || raw.schemaVersion !== 1) return { status: "error", message: "malformed telemetry.json schemaVersion" };
+  if (raw.reviews === undefined) return { status: "disabled" };
+  if (!isRecord(raw.reviews)) return { status: "error", message: "telemetry.json reviews section is not an object" };
+  if (raw.reviews.enabled !== true) return { status: "disabled" };
   const bucket = trimmedString(raw.reviews.bucket);
   const endpoint = trimmedString(raw.reviews.endpoint).replace(/\/+$/, "");
-  if (!bucket || !endpoint) return undefined;
+  if (!bucket || !endpoint) return { status: "error", message: "telemetry.json enables reviews without bucket and endpoint" };
   const prefix = typeof raw.reviews.prefix === "string" ? raw.reviews.prefix.trim().replace(/^\/+|\/+$/g, "") : "reviews";
-  return { bucket, endpoint, prefix };
+  return { status: "enabled", target: { bucket, endpoint, prefix } };
 }
 
-function readEnabledTarget(configPath: string): TelemetryReviewsTarget | undefined {
-  if (!existsSync(configPath)) return undefined;
+function readEnabledTarget(configPath: string): ParsedTargetResult {
+  if (!existsSync(configPath)) return { status: "disabled" };
   try {
-    if (!lstatSync(configPath).isFile()) return undefined;
+    if (!lstatSync(configPath).isFile()) return { status: "error", message: "telemetry.json is not a regular file" };
     return parseEnabledTarget(JSON.parse(readFileSync(configPath, "utf8")));
-  } catch {
-    return undefined;
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -128,8 +136,12 @@ function listUnsyncedEventMtimes(ledgerDir: string, syncedKeys: ReadonlySet<stri
  * Returns undefined when telemetry sync is not configured or disabled.
  */
 export function inspectReviewSync(env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): ReviewSyncHealth | undefined {
-  const target = readEnabledTarget(telemetryConfigPath(env));
-  if (!target) return undefined;
+  const parsed = readEnabledTarget(telemetryConfigPath(env));
+  if (parsed.status === "disabled") return undefined;
+  if (parsed.status === "error") {
+    return { bucket: "telemetry.json", pending: 0, oldestAgeHours: null, stale: false, lastSyncedAt: null, error: parsed.message };
+  }
+  const target = parsed.target;
   const ledgerDir = reviewLedgerDir(env);
   try {
     const { keys, lastSyncedAt } = readSyncedKeys(ledgerDir, target);

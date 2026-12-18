@@ -352,7 +352,9 @@ test("surfaces stale unsynced review ledger events in health suggestions and mar
     reviewSync: { bucket: "tearleads-reviews-prod", pending: 5, oldestAgeHours: 30.4, stale: true, lastSyncedAt: null },
   });
   expect(stale.ok).toBe(false);
-  expect(stale.suggestions).toEqual(["Sync 5 pending review ledger events to tearleads-reviews-prod (oldest 30h ago) via agent-tool reviews sync."]);
+  expect(stale.suggestions).toEqual([
+    "Sync 5 pending review ledger events to tearleads-reviews-prod (oldest 30h ago) (with agent-tool 0.1.104+ reviews sync).",
+  ]);
   expect(markdownHealth(stale)).toContain("- Review sync (tearleads-reviews-prod): 5 pending events, oldest 30h ago (stale).");
 
   const unreadable = assessHealth({

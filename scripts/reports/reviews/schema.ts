@@ -194,8 +194,8 @@ function assertAllowedPr(pr: PublicReviewedPr, allowedRepos: ReadonlySet<string>
   if (!pr.url.startsWith(expectedPrefix)) throw new Error(`Unexpected PR URL '${pr.url}' for ${pr.repo}.`);
 }
 
-const MODEL_PATTERN = /^[A-Za-z0-9._:/-]{1,120}$/;
-const VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,64}$/;
+export const MODEL_PATTERN = /^[A-Za-z0-9._:/()[\] -]{1,120}$/;
+export const VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,64}$/;
 
 function assertAllowedFailureReasons(failuresByReason: Readonly<Record<string, number>>): void {
   for (const reason of Object.keys(failuresByReason)) {

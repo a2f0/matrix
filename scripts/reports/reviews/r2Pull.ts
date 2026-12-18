@@ -164,6 +164,18 @@ function resolveCredentialSources(
   return { first: env as Record<string, string>, second: { ...telemetryVals, ...explicitVals } };
 }
 
+function pickCredential(
+  first: Record<string, string>,
+  second: Record<string, string | undefined>,
+  standardName: string,
+  customName: string | undefined,
+  explicitFile: boolean,
+): string {
+  if (explicitFile && first[standardName]?.trim()) return first[standardName]!.trim();
+  const targetName = customName ?? standardName;
+  return pickValue(first, second, targetName) || (customName ? pickValue(first, second, standardName) : "");
+}
+
 /**
  * Resolve R2 pull target from explicit `--r2-env-file`, environment variables,
  * or `telemetry.json`. Returns `null` only when no R2 config is enabled; throws
@@ -179,8 +191,8 @@ export function resolveR2PullTarget(options: { env?: NodeJS.ProcessEnv; envFile?
   const { first, second } = resolveCredentialSources(env, defaults, explicitFile);
   const bucket = pickValue(first, second, "AGENT_TOOL_REVIEWS_R2_BUCKET", defaults.bucket);
   const endpoint = pickValue(first, second, "AGENT_TOOL_REVIEWS_R2_ENDPOINT", defaults.endpoint).replace(/\/+$/, "");
-  const accessKeyId = pickValue(first, second, defaults.accessKeyIdEnv ?? "AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID");
-  const secretAccessKey = pickValue(first, second, defaults.secretAccessKeyEnv ?? "AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY");
+  const accessKeyId = pickCredential(first, second, "AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID", defaults.accessKeyIdEnv, Boolean(explicitFile));
+  const secretAccessKey = pickCredential(first, second, "AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY", defaults.secretAccessKeyEnv, Boolean(explicitFile));
   if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) {
     throw new Error("Incomplete R2 review telemetry configuration: bucket, endpoint, and credentials are required when R2 sync is configured.");
   }

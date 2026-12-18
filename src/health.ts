@@ -119,7 +119,7 @@ function reviewSyncSuggestion(sync: ReviewSyncHealth | undefined): string[] {
   if (sync.error) return [`Check local review ledger sync state for ${sync.bucket}: ${sync.error}.`];
   if (!sync.stale) return [];
   const age = sync.oldestAgeHours !== null ? ` (oldest ${Math.floor(sync.oldestAgeHours)}h ago)` : "";
-  return [`Sync ${plural(sync.pending, "pending review ledger event")} to ${sync.bucket}${age} via agent-tool reviews sync.`];
+  return [`Sync ${plural(sync.pending, "pending review ledger event")} to ${sync.bucket}${age} (with agent-tool 0.1.104+ reviews sync).`];
 }
 
 /**

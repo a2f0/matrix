@@ -108,7 +108,7 @@ function fetchRemainingCommits(repo: string, prNumber: number, firstCursor: stri
     } }`;
     const data = runGraphql(query) as { repository?: { pullRequest?: { commits?: GraphqlCommitsConnection } } };
     const conn = data.repository?.pullRequest?.commits;
-    if (!conn) break;
+    if (!conn) throw new Error(`GitHub returned incomplete commits connection for ${repo}#${prNumber}.`);
     for (const entry of conn.nodes) oids.push(entry.commit.oid.toLowerCase());
     cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
   }

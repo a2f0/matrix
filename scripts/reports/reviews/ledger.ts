@@ -1,6 +1,16 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { EFFORTS, KNOWN_FAILURE_REASONS, REVIEWERS, type ReviewEffort, type ReviewerName, type ReviewVerdict, VERDICTS } from "./schema";
+import {
+  EFFORTS,
+  KNOWN_FAILURE_REASONS,
+  MODEL_PATTERN,
+  REVIEWERS,
+  type ReviewEffort,
+  type ReviewerName,
+  type ReviewVerdict,
+  VERDICTS,
+  VERSION_PATTERN,
+} from "./schema";
 
 const ABANDONED_GRACE_MS = 60_000;
 const DATE_DIR_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,7 +98,14 @@ function finiteNonNegative(value: unknown): number | null {
 }
 
 function validIso(value: unknown): string | null {
-  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
+  if (typeof value !== "string") return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function sanitizeSafeToken(value: unknown, pattern: RegExp): string | null {
+  const text = nullableString(value);
+  return text && pattern.test(text) ? text : null;
 }
 
 function validOid(value: unknown): string | null {
@@ -122,7 +139,7 @@ function parseStarted(raw: Record<string, unknown>): RawStartedEvent | null {
     headCommit,
     timeoutMs: finiteNonNegative(raw.timeoutMs) ?? 600_000,
     maxAttempts: Math.max(1, Math.trunc(finiteNonNegative(raw.maxAttempts) ?? 2)),
-    agentToolVersion: nullableString(raw.agentToolVersion),
+    agentToolVersion: sanitizeSafeToken(raw.agentToolVersion, VERSION_PATTERN),
   };
 }
 
@@ -150,7 +167,7 @@ function parseFinished(raw: Record<string, unknown>): RawFinishedEvent | null {
     at,
     source,
     durationMs: finiteNonNegative(raw.durationMs),
-    actualModel: nullableString(raw.actualModel),
+    actualModel: sanitizeSafeToken(raw.actualModel, MODEL_PATTERN),
     outcome,
     costUsd: finiteNonNegative(raw.costUsd),
   };

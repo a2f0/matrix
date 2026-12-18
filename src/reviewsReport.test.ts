@@ -6,7 +6,7 @@ import { buildPublicReviewsSummary } from "../scripts/reports/reviews/aggregate"
 import { fetchRepoPrsViaGh, type GitHubPrRecord } from "../scripts/reports/reviews/githubPrs";
 import { loadReviewLedgers } from "../scripts/reports/reviews/ledger";
 import { pullReviewsFromR2, resolveR2PullTarget, scopedCacheDir } from "../scripts/reports/reviews/r2Pull";
-import { defaultReviewsSummaryPath, generateReviewsReport } from "../scripts/reports/reviews/report";
+import { defaultReviewsSummaryPath, generateReviewsReport, run as runReportCli } from "../scripts/reports/reviews/report";
 import { assertPublicSummarySafe } from "../scripts/reports/reviews/schema";
 import { inspectReviewSync } from "./reviewSync";
 
@@ -652,13 +652,78 @@ test("computes live-only duration percentiles, daily aggregates, and rejects uns
     { date: "2026-12-17", runs: 1, liveRuns: 1, backfillRuns: 0, reviewed: 1, blocking: 0, failed: 0, abandoned: 0 },
     { date: "2026-12-18", runs: 2, liveRuns: 1, backfillRuns: 1, reviewed: 2, blocking: 0, failed: 0, abandoned: 0 },
   ]);
-  expect(() =>
-    assertPublicSummarySafe({ ...summary, groups: [{ ...summary.groups[0]!, model: "bad model with spaces!" }] }, new Set(["a2f0/agent-tool"])),
-  ).toThrow(/Unsafe model identifier/);
+  expect(() => assertPublicSummarySafe({ ...summary, groups: [{ ...summary.groups[0]!, model: "bad\nmodel" }] }, new Set(["a2f0/agent-tool"]))).toThrow(
+    /Unsafe model identifier/,
+  );
   expect(() =>
     assertPublicSummarySafe(
       { ...summary, agentToolVersionCoverage: { liveRuns: 1, liveWithVersion: 1, versions: { "bad version!": 1 } } },
       new Set(["a2f0/agent-tool"]),
     ),
   ).toThrow(/Unsafe agentToolVersion/);
+});
+
+test("preserves real bracketed/parenthesized models, sanitizes unsafe ledger model/version strings, and enforces CLI guards", async () => {
+  const dir = makeTempDir();
+  const ledgerDir = path.join(dir, "ledger");
+  writeEvent(ledgerDir, "2026-12-18", "m1.started.json", started("m1", { agentToolVersion: "0.1.104" }));
+  writeEvent(ledgerDir, "2026-12-18", "m1.finished.json", finished("m1", { actualModel: "claude-opus-5-5[1m]" }));
+  writeEvent(ledgerDir, "2026-12-18", "m2.started.json", started("m2", { headCommit: HEAD_2, agentToolVersion: "bad version!\n" }));
+  writeEvent(ledgerDir, "2026-12-18", "m2.finished.json", finished("m2", { actualModel: "Gemini 3 Pro (High)" }));
+  writeEvent(ledgerDir, "2026-12-18", "m3.started.json", started("m3", { headCommit: HEAD_3 }));
+  writeEvent(ledgerDir, "2026-12-18", "m3.finished.json", finished("m3", { actualModel: "unsafe<script>" }));
+
+  const loaded = loadReviewLedgers([ledgerDir], Date.parse("2026-12-18T12:00:00.000Z"));
+  const { summary } = buildPublicReviewsSummary({
+    runs: loaded.runs,
+    carried: [],
+    allowedRepos: ["a2f0/agent-tool"],
+    prs: [],
+    generatedAt: "2026-12-18T12:00:00.000Z",
+  });
+  expect(summary.groups.map(g => g.model).sort()).toEqual(["Gemini 3 Pro (High)", "claude-opus-5-5[1m]", null]);
+  expect(summary.agentToolVersionCoverage).toEqual({ liveRuns: 3, liveWithVersion: 2, versions: { "0.1.104": 2 } });
+
+  // Empty ledger refuses to overwrite summary.json.
+  const emptyDir = makeTempDir();
+  await expect(
+    generateReviewsReport({
+      outPath: path.join(dir, "empty-out.json"),
+      allowedRepos: ["a2f0/agent-tool"],
+      localOnly: true,
+      skipGithub: true,
+      ledgerDir: emptyDir,
+    }),
+  ).rejects.toThrow(/no review ledger events/);
+
+  // Explicit --r2-env-file with standard AGENT_TOOL_REVIEWS_R2_* wins even if telemetry.json uses custom env names.
+  const customCfg = path.join(dir, "custom-telemetry.json");
+  writeFileSync(
+    customCfg,
+    JSON.stringify({
+      schemaVersion: 1,
+      reviews: {
+        enabled: true,
+        bucket: "example-bucket",
+        endpoint: "https://e.example",
+        credentials: { accessKeyIdEnv: "AGENT_TOOL_REVIEWS_WRITER_ID", secretAccessKeyEnv: "AGENT_TOOL_REVIEWS_WRITER_SECRET" },
+      },
+    }),
+  );
+  const readerEnv = path.join(dir, "std-reader.env");
+  writeFileSync(readerEnv, "AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID=std-reader\nAGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY=std-secret\n");
+  expect(resolveR2PullTarget({ env: { AGENT_TOOL_TELEMETRY_CONFIG: customCfg }, envFile: readerEnv })).toMatchObject({
+    accessKeyId: "std-reader",
+    secretAccessKey: "std-secret",
+  });
+
+  // Malformed telemetry.json surfaces as an error state in inspectReviewSync instead of silently returning undefined.
+  const brokenCfg = path.join(dir, "broken.json");
+  writeFileSync(brokenCfg, "{bad json");
+  expect(inspectReviewSync({ AGENT_TOOL_TELEMETRY_CONFIG: brokenCfg })?.error).toBeDefined();
+
+  // CLI rejects unsafe flag combinations cleanly with exit code 1.
+  expect(await runReportCli(["--skip-github"])).toBe(1);
+  expect(await runReportCli(["--skip-github", "--out", path.join(dir, "x.json"), "--mirror-r2"])).toBe(1);
+  expect(await runReportCli(["--local-only", "--r2-only"])).toBe(1);
 });
