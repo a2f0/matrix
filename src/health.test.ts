@@ -342,3 +342,40 @@ test("suggests deleting orphaned branches, automatic deletion, and settling stal
   });
   expect(markdownHealth(unread)).toContain("- Branches: unread in a2f0/odd.");
 });
+
+test("surfaces stale unsynced review ledger events in health suggestions and markdown", () => {
+  const stale = assessHealth({
+    statuses: [status("a2f0/one")],
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+    reviewSync: { bucket: "tearleads-reviews-prod", pending: 5, oldestAgeHours: 30.4, stale: true, lastSyncedAt: null },
+  });
+  expect(stale.ok).toBe(false);
+  expect(stale.suggestions).toEqual([
+    "Sync 5 pending review ledger events to tearleads-reviews-prod (oldest 30h ago) (with agent-tool 0.1.104+ reviews sync).",
+  ]);
+  expect(markdownHealth(stale)).toContain("- Review sync (tearleads-reviews-prod): 5 pending events, oldest 30h ago (stale).");
+
+  const unreadable = assessHealth({
+    statuses: [status("a2f0/one")],
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+    reviewSync: { bucket: "tearleads-reviews-prod", pending: 0, oldestAgeHours: null, stale: false, lastSyncedAt: null, error: "EACCES" },
+  });
+  expect(unreadable.ok).toBe(false);
+  expect(unreadable.suggestions).toEqual(["Check local review ledger sync state for tearleads-reviews-prod: EACCES."]);
+  expect(markdownHealth(unreadable)).toContain("- Review sync (tearleads-reviews-prod): unreadable (EACCES).");
+
+  const fresh = assessHealth({
+    statuses: [status("a2f0/one")],
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+    reviewSync: { bucket: "tearleads-reviews-prod", pending: 2, oldestAgeHours: 1.2, stale: false, lastSyncedAt: "2026-12-18T11:00:00.000Z" },
+  });
+  expect(fresh.ok).toBe(true);
+  expect(fresh.suggestions).toEqual([]);
+  expect(markdownHealth(fresh)).toContain("- Review sync (tearleads-reviews-prod): 2 pending events, oldest 1h ago.");
+});

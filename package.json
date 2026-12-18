@@ -25,6 +25,7 @@
     "contributions": "bun scripts/reports/updateContributions.ts",
     "traffic": "bun scripts/reports/updateTraffic.ts",
     "reviews:backfill": "bun scripts/reports/reviewsBackfill.ts",
+    "reviews:report": "bun scripts/reports/reviewsReport.ts",
     "deslop": "bun src/index.ts deslop",
     "state-machines": "bun src/index.ts state-machines",
     "secrets:backup": "bash scripts/secrets/backupSecrets.sh",

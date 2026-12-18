@@ -6,26 +6,11 @@ import { parseArgs } from "node:util";
 import { includingWorkspace } from "../../../skills/merged-commits/scripts/github";
 import { git } from "../../../src/git";
 import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
+import { reviewLedgerDir } from "../../../src/reviewSync";
+import { EFFORTS, KNOWN_FAILURE_REASONS, REVIEWERS, VERDICTS } from "./schema";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
-const REVIEWERS = new Set(["agy", "claude", "codex", "opencode"]);
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-const VERDICTS = new Set(["BLOCKER", "MAJOR", "MINOR", "SUGGESTION", "CLEAN"]);
-const FAILURE_REASONS = new Set([
-  "timeout",
-  "quota",
-  "auth",
-  "service-error",
-  "invalid-request",
-  "context-limit",
-  "output-limit",
-  "reviewer-unavailable",
-  "degenerate-output",
-  "interrupted",
-  "head-moved",
-  "reviewer-exit",
-  "internal",
-]);
+const FAILURE_REASONS = KNOWN_FAILURE_REASONS;
 const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 // Match agent-tool review invocations at shell command position (mutually exclusive value branches avoid backtracking).
 const REVIEW_CMD_RE =
@@ -128,15 +113,6 @@ interface TranscriptScanState {
   readonly resolveRepo: (dir: string | null) => string | null;
   invalid: number;
   unlinked: number;
-}
-
-/** Resolve the default local review ledger directory matching agent-tool. */
-function defaultLedgerDir(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.AGENT_TOOL_REVIEWS_DIR?.trim();
-  if (override) return path.resolve(override);
-  const xdg = env.XDG_STATE_HOME;
-  const base = xdg && path.isAbsolute(xdg) ? xdg : path.join(env.HOME || homedir(), ".local", "state");
-  return path.join(base, "agent-tool", "reviews");
 }
 
 function defaultSources(home: string = homedir()): string[] {
@@ -867,7 +843,7 @@ export function backfillReviews(options: {
   readonly dryRun?: boolean;
   readonly rootDir?: string;
 }): BackfillSummary {
-  const ledgerDir = options.ledgerDir ? path.resolve(options.ledgerDir) : defaultLedgerDir();
+  const ledgerDir = options.ledgerDir ? path.resolve(options.ledgerDir) : reviewLedgerDir();
   const sources = options.sources?.length ? options.sources.map(dir => realpathSync(path.resolve(dir))) : defaultSources();
   const dryRun = options.dryRun ?? false;
   const files = collectJsonlFiles(sources);

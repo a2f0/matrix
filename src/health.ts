@@ -2,6 +2,7 @@ import type { Audit } from "./audit";
 import { branchesLine, branchSuggestions, type RemoteBranches } from "./branches";
 import { type CheckoutStatus, notReady, staleInstalls } from "./checkouts";
 import type { GitTransport } from "./gitTransport";
+import type { ReviewSyncHealth } from "./reviewSync";
 import type { Recurrence, Retro } from "./sweepRetro";
 import { leftoverRepos, type Teardown } from "./teardown";
 import { list, plural } from "./text";
@@ -59,6 +60,8 @@ export interface HealthInputs {
   readonly screenshots?: ScreenshotLinks;
   /** Personal skills named like a skill agent-tool manages here, which override that managed copy; `~/...` under the home directory. */
   readonly personalSkills?: string[];
+  /** Pending local review ledger events waiting to sync to private R2; absent when telemetry sync is disabled. */
+  readonly reviewSync?: ReviewSyncHealth;
 }
 
 export interface Health {
@@ -95,6 +98,7 @@ export interface Health {
   readonly branches?: RemoteBranches[];
   readonly screenshots?: ScreenshotLinks;
   readonly personalSkills?: string[];
+  readonly reviewSync?: ReviewSyncHealth;
   readonly sweeps: {
     readonly read: string[];
     readonly recurring: Array<Pick<Recurrence, "kind" | "cause" | "repos" | "sweeps">>;
@@ -108,6 +112,14 @@ export interface Health {
 
 function gib(bytes: number): string {
   return `${Math.floor(bytes / GIB)} GiB`;
+}
+
+function reviewSyncSuggestion(sync: ReviewSyncHealth | undefined): string[] {
+  if (!sync) return [];
+  if (sync.error) return [`Check local review ledger sync state for ${sync.bucket}: ${sync.error}.`];
+  if (!sync.stale) return [];
+  const age = sync.oldestAgeHours !== null ? ` (oldest ${Math.floor(sync.oldestAgeHours)}h ago)` : "";
+  return [`Sync ${plural(sync.pending, "pending review ledger event")} to ${sync.bucket}${age} (with agent-tool 0.1.104+ reviews sync).`];
 }
 
 /**
@@ -130,6 +142,7 @@ function machineSuggestions(inputs: HealthInputs, low: boolean, leftover: string
     suggestions.push(
       `Remove ${plural(personal.length, "personal skill")} that ${personal.length === 1 ? "overrides" : "override"} agent-tool's managed copies (${list(personal)}); see docs/tooling.md#shared-skills.`,
     );
+  suggestions.push(...reviewSyncSuggestion(inputs.reviewSync));
   return suggestions;
 }
 
@@ -195,6 +208,20 @@ function groupDefaultBranches(branches: DefaultBranchHealth[]): NonNullable<Heal
   return { green: named("green"), pending: named("pending"), noCi: named("no-ci"), red: detailed("red"), unknown: detailed("unknown") };
 }
 
+function optionalHealthFields(inputs: HealthInputs, low: boolean, leftover: string[]): Partial<Health> {
+  return {
+    ...(inputs.discovery && { discovery: inputs.discovery }),
+    ...(inputs.disk && { disk: { ...inputs.disk, low } }),
+    ...(inputs.running && { running: { leftover, sessionShells: inputs.running.sessionShells, notes: inputs.running.notes } }),
+    ...(inputs.git && { git: inputs.git }),
+    ...(inputs.defaultBranches && { defaultBranches: groupDefaultBranches(inputs.defaultBranches) }),
+    ...(inputs.branches && { branches: inputs.branches }),
+    ...(inputs.screenshots && { screenshots: inputs.screenshots }),
+    ...(inputs.personalSkills && { personalSkills: inputs.personalSkills }),
+    ...(inputs.reviewSync && { reviewSync: inputs.reviewSync }),
+  };
+}
+
 /** Combine status, audit, discovery, and sweep retro into one report with suggested next steps. */
 export function assessHealth(inputs: HealthInputs): Health {
   const notReadyList = inputs.statuses.flatMap(status => {
@@ -220,14 +247,7 @@ export function assessHealth(inputs: HealthInputs): Health {
       failures: inputs.audit.failures,
       unaudited: inputs.audit.checkouts.filter(checkout => checkout.error).map(checkout => checkout.repo),
     },
-    ...(inputs.discovery && { discovery: inputs.discovery }),
-    ...(inputs.disk && { disk: { ...inputs.disk, low } }),
-    ...(inputs.running && { running: { leftover, sessionShells: inputs.running.sessionShells, notes: inputs.running.notes } }),
-    ...(inputs.git && { git: inputs.git }),
-    ...(inputs.defaultBranches && { defaultBranches: groupDefaultBranches(inputs.defaultBranches) }),
-    ...(inputs.branches && { branches: inputs.branches }),
-    ...(inputs.screenshots && { screenshots: inputs.screenshots }),
-    ...(inputs.personalSkills && { personalSkills: inputs.personalSkills }),
+    ...optionalHealthFields(inputs, low, leftover),
     sweeps: {
       read: inputs.retro.sweeps,
       recurring: inputs.retro.recurring.map(({ kind, cause, repos, sweeps }) => ({ kind, cause, repos, sweeps })),
@@ -301,13 +321,20 @@ function personalSkillsLine(paths: string[]): string {
   return `- Personal skills: ${list(paths)} ${paths.length === 1 ? "overrides a managed skill" : "override managed skills"}.`;
 }
 
+function reviewSyncLine(sync: ReviewSyncHealth): string {
+  if (sync.error) return `- Review sync (${sync.bucket}): unreadable (${sync.error}).`;
+  if (sync.pending === 0) return `- Review sync (${sync.bucket}): up to date.`;
+  const age = sync.oldestAgeHours !== null ? `, oldest ${Math.floor(sync.oldestAgeHours)}h ago` : "";
+  return `- Review sync (${sync.bucket}): ${plural(sync.pending, "pending event")}${age}${sync.stale ? " (stale)" : ""}.`;
+}
+
 function sweepsLine(sweeps: Health["sweeps"]): string {
   return `- Sweeps: ${plural(sweeps.read.length, "ledger")} read; ${sweeps.recurring.length === 0 ? "no unresolved recurring friction" : sweeps.recurring.map(group => `${group.kind} \`${group.cause}\` in ${group.repos.length}`).join(", ")}${sweeps.resolved.length > 0 ? ` (${sweeps.resolved.length} resolved)` : ""}; ${sweeps.unfinished.length === 0 ? "nothing unfinished" : `${sweeps.unfinished.length} unfinished`}.`;
 }
 
 /** The report as Markdown, for a person, a scheduled run's message, or an issue. */
 export function markdownHealth(health: Health, at = new Date()): string {
-  const { checkouts, audit, discovery, disk, running, git, defaultBranches, branches, screenshots, personalSkills, sweeps } = health;
+  const { checkouts, audit, discovery, disk, running, git, defaultBranches, branches, screenshots, personalSkills, reviewSync, sweeps } = health;
   const lines = [
     "# Matrix health",
     "",
@@ -323,6 +350,7 @@ export function markdownHealth(health: Health, at = new Date()): string {
     branchesLine(branches),
     ...(screenshots ? [screenshotsLine(screenshots)] : []),
     ...(personalSkills ? [personalSkillsLine(personalSkills)] : []),
+    ...(reviewSync ? [reviewSyncLine(reviewSync)] : []),
     sweepsLine(sweeps),
     "",
     "## Next steps",
