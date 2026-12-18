@@ -1,23 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { backfillReviews, extractTargetDir, matchRepoFromPath, parseTranscriptFile } from "../scripts/reports/reviews/backfill";
+import { tempDir } from "./testFixtures";
 
-const directories: string[] = [];
-afterEach(() => {
-  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-function tempDir(prefix = "reviews-backfill-"): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
-  directories.push(dir);
-  return dir;
-}
-
+const SCRIPT = path.resolve(import.meta.dir, "../scripts/reports/reviewsBackfill.ts");
 const BASE_OID = "1".repeat(40);
 const HEAD_A = "a".repeat(40);
 const HEAD_B = "b".repeat(40);
+const HEAD_C = "c".repeat(40);
 
 function jsonl(entries: unknown[]): string {
   return `${entries.map(entry => JSON.stringify(entry)).join("\n")}\n`;
@@ -50,8 +42,8 @@ describe("reviews backfill", () => {
     expect(matchRepoFromPath("/Users/a2f0/github/matrix3", known)).toBe("a2f0/matrix");
   });
 
-  test("pairs foreground and backgrounded review-receipts, ignores non-review reads, and stays idempotent", () => {
-    const root = tempDir();
+  test("pairs foreground, trailing-period background, and TaskOutput receipts, preserves attempts, avoids live duplicates and rg false matches", () => {
+    const root = tempDir("reviews-backfill");
     const sourceDir = path.join(root, "projects", "subagents");
     const ledgerDir = path.join(root, "ledger");
     mkdirSync(sourceDir, { recursive: true });
@@ -65,6 +57,7 @@ describe("reviews backfill", () => {
       baseCommit: BASE_OID,
       headCommit: HEAD_A,
       verdict: "MINOR",
+      attempts: 3,
     });
     const bgReceipt = JSON.stringify({
       event: "review-receipt",
@@ -75,11 +68,20 @@ describe("reviews backfill", () => {
       headCommit: HEAD_B,
       verdict: null,
     });
+    const taskReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "agy",
+      model: null,
+      effort: "high",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_C,
+      verdict: "CLEAN",
+    });
 
     writeFileSync(
       path.join(sourceDir, "session.jsonl"),
       jsonl([
-        // 1. Foreground review
+        // 1. Foreground review with attempts: 3
         {
           type: "assistant",
           timestamp: "2026-12-11T10:00:00.000Z",
@@ -98,7 +100,7 @@ describe("reviews backfill", () => {
             content: [{ type: "tool_result", tool_use_id: "toolu_fg1", content: `Looks good.\nVERDICT: MINOR\n${fgReceipt}` }],
           },
         },
-        // 2. Backgrounded review launched, then read twice (cat + Read) -> must count ONCE
+        // 2. Backgrounded review whose message has a trailing period after path, read 1 hour later
         {
           type: "assistant",
           timestamp: "2026-12-12T12:00:00.000Z",
@@ -119,99 +121,178 @@ describe("reviews backfill", () => {
           type: "user",
           timestamp: "2026-12-12T12:00:01.000Z",
           message: {
-            content: [{ type: "tool_result", tool_use_id: "toolu_bg1", content: `Command running in background. Output: ${bgOutput}` }],
+            content: [{ type: "tool_result", tool_use_id: "toolu_bg1", content: `Output is being written to: ${bgOutput}. You will be notified.` }],
           },
         },
         {
           type: "assistant",
-          timestamp: "2026-12-12T12:02:00.000Z",
+          timestamp: "2026-12-12T13:05:00.000Z",
           message: {
             content: [{ type: "tool_use", id: "toolu_cat1", name: "Bash", input: { command: `cat ${bgOutput}` } }],
           },
         },
         {
           type: "user",
-          timestamp: "2026-12-12T12:02:01.000Z",
+          timestamp: "2026-12-12T13:05:01.000Z",
           message: {
-            content: [{ type: "tool_result", tool_use_id: "toolu_cat1", content: `HTTP 429 rate limit exceeded\n${bgReceipt}` }],
+            content: [{ type: "tool_result", tool_use_id: "toolu_cat1", content: `foo.ts:429\nHTTP 401 unauthorized\n${bgReceipt}` }],
           },
         },
         {
           type: "assistant",
-          timestamp: "2026-12-12T12:02:05.000Z",
+          timestamp: "2026-12-12T13:05:05.000Z",
           message: {
             content: [{ type: "tool_use", id: "toolu_read1", name: "Read", input: { file_path: bgOutput } }],
           },
         },
         {
           type: "user",
-          timestamp: "2026-12-12T12:02:06.000Z",
+          timestamp: "2026-12-12T13:05:06.000Z",
           message: {
-            content: [{ type: "tool_result", tool_use_id: "toolu_read1", content: [{ type: "text", text: `HTTP 429 rate limit exceeded\n${bgReceipt}` }] }],
+            content: [{ type: "tool_result", tool_use_id: "toolu_read1", content: [{ type: "text", text: `HTTP 401 unauthorized\n${bgReceipt}` }] }],
           },
         },
-        // 3. Unrelated bun test command printing a review-receipt -> must be ignored
+        // 3. Background review retrieved via TaskOutput (also has an existing live event in ledger -> deduplicated!)
         {
           type: "assistant",
-          timestamp: "2026-12-12T13:00:00.000Z",
+          timestamp: "2026-12-13T08:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix3",
           message: {
-            content: [{ type: "tool_use", id: "toolu_test", name: "Bash", input: { command: "bun test" } }],
+            content: [{ type: "tool_use", id: "toolu_bg2", name: "Bash", input: { command: "agent-tool review agy" } }],
           },
         },
         {
           type: "user",
-          timestamp: "2026-12-12T13:00:05.000Z",
+          timestamp: "2026-12-13T08:00:01.000Z",
           message: {
-            content: [{ type: "tool_result", tool_use_id: "toolu_test", content: fgReceipt }],
+            content: [{ type: "tool_result", tool_use_id: "toolu_bg2", content: "Started task_id: task_987654" }],
+          },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-13T08:02:00.000Z",
+          message: {
+            content: [{ type: "tool_use", id: "toolu_to1", name: "TaskOutput", input: { task_id: "task_987654" } }],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-13T08:02:01.000Z",
+          message: {
+            content: [{ type: "tool_result", tool_use_id: "toolu_to1", content: `VERDICT: CLEAN\n${taskReceipt}` }],
+          },
+        },
+        // 4. rg searching for "agent-tool review" must NOT match as a review command, and counts as unlinked
+        {
+          type: "assistant",
+          timestamp: "2026-12-12T13:10:00.000Z",
+          message: {
+            content: [{ type: "tool_use", id: "toolu_rg", name: "Bash", input: { command: 'rg "agent-tool review" ~/.claude/projects' } }],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-12T13:10:01.000Z",
+          message: {
+            content: [{ type: "tool_result", tool_use_id: "toolu_rg", content: fgReceipt }],
+          },
+        },
+        // 5. Malformed receipt inside a real review result -> counted in skippedInvalid
+        {
+          type: "assistant",
+          timestamp: "2026-12-12T13:20:00.000Z",
+          message: {
+            content: [{ type: "tool_use", id: "toolu_bad", name: "Bash", input: { command: "agent-tool review claude" } }],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-12T13:20:01.000Z",
+          message: {
+            content: [{ type: "tool_result", tool_use_id: "toolu_bad", content: '{"event":"review-receipt","reviewer":"unknown"}' }],
           },
         },
       ]),
     );
 
+    // Seed an existing live event matching #3 (agy on HEAD_C at 2026-12-13T08:00:05Z)
+    const liveDir = path.join(ledgerDir, "v1", "2026-12-13");
+    mkdirSync(liveDir, { recursive: true });
+    writeFileSync(
+      path.join(liveDir, "live-existing.started.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        event: "started",
+        id: "live-existing",
+        at: "2026-12-13T08:00:05.000Z",
+        source: "live",
+        reviewer: "agy",
+        headCommit: HEAD_C,
+      }),
+    );
+
     const parsed = parseTranscriptFile(path.join(sourceDir, "session.jsonl"), dir => (dir?.includes("tearleads") ? "a2f0/tearleads" : "a2f0/matrix"));
-    expect(parsed.invalid).toBe(0);
-    expect(parsed.reviews).toHaveLength(2);
+    expect(parsed.invalid).toBe(1);
+    expect(parsed.unlinked).toBe(1);
+    expect(parsed.reviews).toHaveLength(3);
     const fg = parsed.reviews.find(item => item.receipt.reviewer === "claude")!;
     const bg = parsed.reviews.find(item => item.receipt.reviewer === "codex")!;
     expect(fg.durationMs).toBe(90_000);
     expect(fg.branch).toBe("feat/demo");
     expect(fg.outcome).toEqual({ status: "reviewed", verdict: "MINOR" });
+    // Background review read 1h later records 0ms rather than bogus 3901s read delay, and foo.ts:429 did not misclassify HTTP 401 as quota!
     expect(bg.repo).toBe("a2f0/tearleads");
     expect(bg.branch).toBeNull();
-    expect(bg.outcome).toEqual({ status: "failed", reason: "quota" });
+    expect(bg.durationMs).toBe(0);
+    expect(bg.finishedAt).toBe("2026-12-12T12:00:00.000Z");
+    expect(bg.outcome).toEqual({ status: "failed", reason: "auth" });
 
-    // Dry run writes nothing
+    // Dry run writes nothing and detects the live duplicate
     const dry = backfillReviews({ sources: [path.join(root, "projects")], ledgerDir, dryRun: true });
-    expect(dry.receiptsFound).toBe(2);
+    expect(dry.receiptsFound).toBe(3);
     expect(dry.written).toBe(2);
-    expect(existsSync(path.join(ledgerDir, "v1"))).toBe(false);
+    expect(dry.skippedLiveDuplicate).toBe(1);
+    expect(dry.skippedInvalid).toBe(1);
+    expect(dry.unlinkedReceipts).toBe(1);
+    expect(existsSync(path.join(ledgerDir, "v1", "2026-12-11"))).toBe(false);
 
-    // Apply writes both started + finished pairs
+    // Apply writes both non-duplicate pairs, preserving attempts.length === 3 on fg
     const first = backfillReviews({ sources: [path.join(root, "projects")], ledgerDir });
     expect(first.written).toBe(2);
-    expect(first.skippedExisting).toBe(0);
-    const startedFile = path.join(ledgerDir, "v1", "2026-12-11", `${fg.id}.started.json`);
+    expect(first.skippedLiveDuplicate).toBe(1);
     const finishedFile = path.join(ledgerDir, "v1", "2026-12-11", `${fg.id}.finished.json`);
-    expect(JSON.parse(readFileSync(startedFile, "utf8"))).toMatchObject({
-      schemaVersion: 1,
-      event: "started",
-      source: "backfill",
-      reviewer: "claude",
-      effort: "xhigh",
-      headCommit: HEAD_A,
-      machineId: null,
-    });
-    expect(JSON.parse(readFileSync(finishedFile, "utf8"))).toMatchObject({
-      schemaVersion: 1,
-      event: "finished",
-      source: "backfill",
-      durationMs: 90_000,
-      outcome: { status: "reviewed", verdict: "MINOR" },
-    });
+    const finishedPayload = JSON.parse(readFileSync(finishedFile, "utf8"));
+    expect(finishedPayload.attempts).toHaveLength(3);
+    expect(finishedPayload.outcome).toEqual({ status: "reviewed", verdict: "MINOR" });
 
     // Second run is a clean idempotent no-op
     const second = backfillReviews({ sources: [path.join(root, "projects")], ledgerDir });
     expect(second.written).toBe(0);
     expect(second.skippedExisting).toBe(2);
+    expect(second.skippedLiveDuplicate).toBe(1);
+  });
+
+  test("CLI honors AGENT_TOOL_REVIEWS_DIR and rejects missing or non-directory --source", () => {
+    const root = tempDir("reviews-backfill-cli");
+    const srcDir = path.join(root, "src");
+    const ledgerDir = path.join(root, "ledger");
+    const notDir = path.join(root, "file.txt");
+    mkdirSync(srcDir, { recursive: true });
+    writeFileSync(notDir, "hello");
+
+    const ok = spawnSync(process.execPath, [SCRIPT, "--source", srcDir, "--dry-run"], {
+      env: { ...process.env, AGENT_TOOL_REVIEWS_DIR: ledgerDir },
+      encoding: "utf8",
+    });
+    expect(ok.status).toBe(0);
+    expect(JSON.parse(ok.stdout)).toMatchObject({ dryRun: true, ledgerDir, filesScanned: 0, written: 0 });
+
+    const missing = spawnSync(process.execPath, [SCRIPT, "--source", path.join(root, "nope")], { encoding: "utf8" });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("Source directory does not exist");
+
+    const fileErr = spawnSync(process.execPath, [SCRIPT, "--source", notDir], { encoding: "utf8" });
+    expect(fileErr.status).toBe(1);
+    expect(fileErr.stderr).toContain("Source path is not a directory");
   });
 });

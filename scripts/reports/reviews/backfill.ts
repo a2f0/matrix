@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { includingWorkspace } from "../../../skills/merged-commits/scripts/github";
 import { git } from "../../../src/git";
-import { loadManifest } from "../../../src/manifest";
+import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 const REVIEWERS = new Set(["agy", "claude", "codex", "opencode"]);
@@ -27,11 +27,13 @@ const FAILURE_REASONS = new Set([
   "internal",
 ]);
 const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
-const REVIEW_CMD_RE = /(?:agent-tool|src\/index\.ts)(?:\s+--(?:repo|config)\s+\S+)*\s+(?:review(?!\s+carry\b)\b|solicit(?:ClaudeCode|Codex|Opencode)Review\b)/;
+// Match agent-tool review invocations only at shell command position (not inside `rg "..."` or `grep`).
+const REVIEW_CMD_RE =
+  /(?:^|&&|\|\||;|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*(?:bun\s+(?:run\s+)?|(?:[^\s;&|]*\/)?)?(?:agent-tool|src\/index\.ts)(?:\s+--(?:repo|config)\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+))*\s+(?:review(?!\s+carry\b)\b|solicit(?:ClaudeCode|Codex|Opencode)Review\b)/;
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
-const REPO_SLUG_RE = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/;
-const REMOTE_SLUG_RE = /(?:github\.com[:/])([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
+const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
 const RECEIPT_MARKER = '{"event":"review-receipt"';
+const LIVE_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 
 const USAGE = `Usage: bun run reviews:backfill [--source DIR]... [--ledger DIR] [--dry-run]
        scripts/reports/reviewsBackfill.ts [same options]
@@ -39,7 +41,8 @@ const USAGE = `Usage: bun run reviews:backfill [--source DIR]... [--ledger DIR] 
 Scan local Claude transcript JSONL files (default: ~/.claude/projects and
 ~/.claude2/projects, recursively including subagents/) for historical
 agent-tool review-receipt records and write immutable source="backfill"
-v1 events into the local review ledger without overwriting existing files.
+v1 events into the local review ledger without overwriting existing files
+or duplicating runs already recorded live.
 `;
 
 export interface BackfillSummary {
@@ -50,7 +53,9 @@ export interface BackfillSummary {
   readonly receiptsFound: number;
   readonly written: number;
   readonly skippedExisting: number;
+  readonly skippedLiveDuplicate: number;
   readonly skippedInvalid: number;
+  readonly unlinkedReceipts: number;
   readonly byReviewer: Record<string, number>;
   readonly byRepo: Record<string, number>;
 }
@@ -73,6 +78,7 @@ interface ToolUseRecord {
   readonly name: string;
   readonly command: string;
   readonly filePath: string;
+  readonly taskId: string;
   readonly timestamp: string | null;
   readonly cwd: string | null;
   readonly gitBranch: string | null;
@@ -90,12 +96,20 @@ interface ExtractedReview {
   readonly durationMs: number;
 }
 
+interface LiveEventEntry {
+  readonly reviewer: string;
+  readonly headCommit: string;
+  readonly startedAtMs: number;
+}
+
 interface TranscriptScanState {
   readonly toolUses: Map<string, ToolUseRecord>;
-  readonly bgTasks: Map<string, ToolUseRecord>;
+  readonly bgTasksByPath: Map<string, ToolUseRecord>;
+  readonly bgTasksById: Map<string, ToolUseRecord>;
   readonly byId: Map<string, ExtractedReview>;
   readonly resolveRepo: (dir: string | null) => string | null;
   invalid: number;
+  unlinked: number;
 }
 
 /** Resolve the default local review ledger directory matching agent-tool. */
@@ -143,18 +157,6 @@ function walkJsonl(dir: string, out: string[]): void {
   }
 }
 
-function parseRepoSlug(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const match = REPO_SLUG_RE.exec(value.trim());
-  if (!match || match[2] === "." || match[2] === "..") return null;
-  return `${match[1]}/${match[2]}`;
-}
-
-function parseRemoteSlug(url: string): string | null {
-  const match = REMOTE_SLUG_RE.exec(url.trim());
-  return match ? parseRepoSlug(`${match[1]}/${match[2]}`) : null;
-}
-
 function stripQuotes(token: string): string {
   if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) return token.slice(1, -1);
   return token;
@@ -182,7 +184,7 @@ function buildKnownRepoIndex(root: string): Map<string, string> {
   try {
     const { repos } = loadManifest(root);
     const workspace = git(root, ["remote", "get-url", "origin"]);
-    const wsSlug = workspace.status === 0 ? parseRemoteSlug(workspace.stdout) : null;
+    const wsSlug = workspace.status === 0 ? (parseGitHubRepo(workspace.stdout.trim()) ?? null) : null;
     for (const slug of wsSlug ? includingWorkspace(repos, wsSlug) : repos) {
       const name = slug.split("/")[1]?.toLowerCase();
       if (name) map.set(name, slug);
@@ -225,7 +227,7 @@ export function matchRepoFromPath(dir: string, knownByName: ReadonlyMap<string, 
 function resolveRemoteSlugForDir(resolved: string): string | null {
   if (!existsSync(resolved)) return null;
   const remote = git(resolved, ["remote", "get-url", "origin"]);
-  return remote.status === 0 ? parseRemoteSlug(remote.stdout) : null;
+  return remote.status === 0 ? (parseGitHubRepo(remote.stdout.trim()) ?? null) : null;
 }
 
 function createRepoResolver(knownByName: Map<string, string>): (dir: string | null) => string | null {
@@ -248,13 +250,13 @@ function extractToolResultText(raw: unknown): string {
     .join("\n");
 }
 
-function findReceiptJsonSlices(text: string): string[] {
-  const slices: string[] = [];
+function findReceiptSlices(text: string): { slice: string; index: number }[] {
+  const slices: { slice: string; index: number }[] = [];
   let index = text.indexOf(RECEIPT_MARKER);
   while (index !== -1) {
     const end = text.indexOf("}", index);
     if (end === -1) break;
-    slices.push(text.slice(index, end + 1));
+    slices.push({ slice: text.slice(index, end + 1), index });
     index = text.indexOf(RECEIPT_MARKER, end + 1);
   }
   return slices;
@@ -319,18 +321,24 @@ const FAILURE_PATTERNS: readonly [string, RegExp][] = [
   ["head-moved", /HEAD moved (?:during review|from )/i],
   ["interrupted", /\b(?:SIGINT|SIGTERM|SIGHUP|interrupted by signal)\b/i],
   ["timeout", /\b(?:timed out|ETIMEDOUT)\b/i],
-  ["quota", /\b(?:rate[_ ]?limit|too many requests|quota|credit balance|usage limit|insufficient_quota|429)\b/i],
-  ["auth", /\b(?:unauthorized|authentication[_ ](?:failed|error)|not logged in|invalid api key|401)\b/i],
+  [
+    "quota",
+    /\b(?:rate[_ ]?limit|too many requests|quota|credit balance|usage limit|insufficient_quota)\b|(?:http|status(?:\s+code)?|api\s+error)\s*:?\s*429\b/i,
+  ],
+  [
+    "auth",
+    /\b(?:unauthorized|authentication[_ ](?:failed|error|required)|not logged in|invalid api key)\b|(?:http|status(?:\s+code)?|api\s+error)\s*:?\s*401\b/i,
+  ],
   ["context-limit", /\b(?:context[_ ](?:length|window)|prompt is too long|maximum context)\b/i],
   ["output-limit", /\b(?:max_tokens|output token limit)\b/i],
   ["reviewer-unavailable", /\b(?:executable unavailable|ENOENT|not installed)\b/i],
-  ["degenerate-output", /\b(?:no usable review|VERDICT:|wrote nothing to stdout)\b/i],
-  ["service-error", /\b(?:502|503|504|overloaded|service unavailable)\b/i],
+  ["degenerate-output", /\b(?:no usable review|wrote nothing to stdout|never emitted a 'VERDICT:' line)\b/i],
+  ["service-error", /\b(?:overloaded|service unavailable)\b|(?:http|status(?:\s+code)?|api\s+error)\s*:?\s*50[234]\b/i],
 ];
 
-function inferFailureReason(text: string, receiptReason: string | null): string {
+function inferFailureReason(precedingText: string, receiptReason: string | null): string {
   if (receiptReason) return receiptReason;
-  const tail = text.slice(-4096);
+  const tail = precedingText.slice(-2048);
   for (const [reason, pattern] of FAILURE_PATTERNS) {
     if (pattern.test(tail)) return reason;
   }
@@ -341,10 +349,12 @@ function stringProp(obj: Record<string, unknown>, key: string): string | null {
   return typeof obj[key] === "string" ? (obj[key] as string) : null;
 }
 
+const TRACKED_TOOLS = new Set(["Bash", "Read", "BashOutput", "TaskOutput"]);
+
 function recordToolUse(block: Record<string, unknown>, obj: Record<string, unknown>, map: Map<string, ToolUseRecord>): void {
   const id = stringProp(block, "id");
   const name = stringProp(block, "name");
-  if (!id || (name !== "Bash" && name !== "Read")) return;
+  if (!id || !name || !TRACKED_TOOLS.has(name)) return;
   const input = block.input && typeof block.input === "object" ? (block.input as Record<string, unknown>) : {};
   const command = stringProp(input, "command") ?? "";
   map.set(id, {
@@ -352,6 +362,7 @@ function recordToolUse(block: Record<string, unknown>, obj: Record<string, unkno
     name,
     command,
     filePath: stringProp(input, "file_path") ?? "",
+    taskId: stringProp(input, "task_id") ?? stringProp(input, "bash_id") ?? "",
     timestamp: stringProp(obj, "timestamp"),
     cwd: stringProp(obj, "cwd"),
     gitBranch: stringProp(obj, "gitBranch"),
@@ -359,9 +370,23 @@ function recordToolUse(block: Record<string, unknown>, obj: Record<string, unkno
   });
 }
 
-function findLinkedBgToolUse(toolUse: ToolUseRecord, bgTasks: Map<string, ToolUseRecord>): ToolUseRecord | null {
-  if (toolUse.name === "Read") return bgTasks.get(toolUse.filePath) ?? null;
-  for (const [bgPath, origin] of bgTasks) {
+function cleanBgPath(raw: string): string {
+  return raw.replace(/[.,:;!?]+$/, "");
+}
+
+function registerBackgroundLaunch(toolUse: ToolUseRecord, text: string, state: TranscriptScanState): void {
+  for (const match of text.matchAll(BG_PATH_RE)) {
+    const cleaned = cleanBgPath(match[0]);
+    if (cleaned) state.bgTasksByPath.set(cleaned, toolUse);
+  }
+  const taskMatch = BG_TASK_ID_RE.exec(text);
+  if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], toolUse);
+}
+
+function findLinkedBgToolUse(toolUse: ToolUseRecord, state: TranscriptScanState): ToolUseRecord | null {
+  if (toolUse.name === "Read") return state.bgTasksByPath.get(cleanBgPath(toolUse.filePath)) ?? null;
+  if (toolUse.name === "BashOutput" || toolUse.name === "TaskOutput") return state.bgTasksById.get(toolUse.taskId) ?? null;
+  for (const [bgPath, origin] of state.bgTasksByPath) {
     if (toolUse.command.includes(bgPath)) return origin;
   }
   return null;
@@ -372,38 +397,56 @@ function deterministicId(originId: string, receipt: ParsedReceipt): string {
   return `bf-${hash}`;
 }
 
+function resolveExtractedTimes(
+  startedAt: string | null,
+  resultTimestamp: string | null,
+  isBackground: boolean,
+  receiptDurationMs: number | null,
+): { startedIso: string; finishedIso: string; durationMs: number } | null {
+  const startRaw = startedAt ?? resultTimestamp;
+  if (!startRaw || !Number.isFinite(Date.parse(startRaw))) return null;
+  const finishRaw = isBackground && receiptDurationMs === null ? startRaw : (resultTimestamp ?? startRaw);
+  if (!Number.isFinite(Date.parse(finishRaw))) return null;
+  const startMs = Date.parse(startRaw);
+  const finishMs = Date.parse(finishRaw);
+  const durationMs = receiptDurationMs ?? (isBackground ? 0 : Math.max(0, finishMs - startMs));
+  return { startedIso: new Date(startMs).toISOString(), finishedIso: new Date(finishMs).toISOString(), durationMs };
+}
+
 function buildExtracted(
   origin: ToolUseRecord,
+  isBackground: boolean,
   receipt: ParsedReceipt,
-  resultText: string,
+  precedingText: string,
   resultTimestamp: string | null,
   resolveRepo: (dir: string | null) => string | null,
 ): ExtractedReview | null {
-  const startedAt = origin.timestamp ?? resultTimestamp;
-  const finishedAt = resultTimestamp ?? origin.timestamp;
-  if (!startedAt || !finishedAt || !Number.isFinite(Date.parse(startedAt)) || !Number.isFinite(Date.parse(finishedAt))) return null;
+  const times = resolveExtractedTimes(origin.timestamp, resultTimestamp, isBackground, receipt.durationMs);
+  if (!times) return null;
   const targetDir = extractTargetDir(origin.command, origin.cwd);
   const sameDir = targetDir !== null && origin.cwd !== null && path.resolve(targetDir) === path.resolve(origin.cwd);
-  const durationMs = receipt.durationMs ?? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt));
   const outcome = receipt.verdict
     ? ({ status: "reviewed", verdict: receipt.verdict } as const)
-    : ({ status: "failed", reason: inferFailureReason(resultText, receipt.reason) } as const);
+    : ({ status: "failed", reason: inferFailureReason(precedingText, receipt.reason) } as const);
   return {
     id: deterministicId(origin.id, receipt),
-    startedAt: new Date(Date.parse(startedAt)).toISOString(),
-    finishedAt: new Date(Date.parse(finishedAt)).toISOString(),
+    startedAt: times.startedIso,
+    finishedAt: times.finishedIso,
     repo: resolveRepo(targetDir),
     branch: sameDir ? origin.gitBranch : null,
     receipt,
     outcome,
-    durationMs,
+    durationMs: times.durationMs,
   };
 }
 
-function processReceipts(origin: ToolUseRecord, text: string, resultTs: string | null, state: TranscriptScanState): void {
-  for (const slice of findReceiptJsonSlices(text)) {
+function processReceipts(origin: ToolUseRecord, isBackground: boolean, text: string, resultTs: string | null, state: TranscriptScanState): void {
+  let prevEnd = 0;
+  for (const { slice, index } of findReceiptSlices(text)) {
+    const precedingText = text.slice(prevEnd, index);
+    prevEnd = index + slice.length;
     const receipt = parseReceiptObject(slice);
-    const extracted = receipt ? buildExtracted(origin, receipt, text, resultTs, state.resolveRepo) : null;
+    const extracted = receipt ? buildExtracted(origin, isBackground, receipt, precedingText, resultTs, state.resolveRepo) : null;
     if (!extracted) {
       state.invalid += 1;
       continue;
@@ -419,12 +462,16 @@ function processToolResult(block: Record<string, unknown>, resultTs: string | nu
   const text = extractToolResultText(block.content);
   const hasReceipt = text.includes(RECEIPT_MARKER);
   if (toolUse.isReview && !hasReceipt) {
-    for (const match of text.matchAll(BG_PATH_RE)) state.bgTasks.set(match[0], toolUse);
+    registerBackgroundLaunch(toolUse, text, state);
     return;
   }
   if (!hasReceipt) return;
-  const origin = toolUse.isReview ? toolUse : findLinkedBgToolUse(toolUse, state.bgTasks);
-  if (origin) processReceipts(origin, text, resultTs, state);
+  const origin = toolUse.isReview ? toolUse : findLinkedBgToolUse(toolUse, state);
+  if (!origin) {
+    state.unlinked += findReceiptSlices(text).length;
+    return;
+  }
+  processReceipts(origin, !toolUse.isReview, text, resultTs, state);
 }
 
 function processContentBlock(rawBlock: unknown, obj: Record<string, unknown>, resultTs: string | null, state: TranscriptScanState): void {
@@ -443,18 +490,62 @@ function processTranscriptLine(line: string, state: TranscriptScanState): void {
 }
 
 /** Extract unique review runs from one Claude transcript JSONL file. */
-export function parseTranscriptFile(file: string, resolveRepo: (dir: string | null) => string | null): { reviews: ExtractedReview[]; invalid: number } {
+export function parseTranscriptFile(
+  file: string,
+  resolveRepo: (dir: string | null) => string | null,
+): { reviews: ExtractedReview[]; invalid: number; unlinked: number } {
   const state: TranscriptScanState = {
     toolUses: new Map(),
-    bgTasks: new Map(),
+    bgTasksByPath: new Map(),
+    bgTasksById: new Map(),
     byId: new Map(),
     resolveRepo,
     invalid: 0,
+    unlinked: 0,
   };
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (line.trim()) processTranscriptLine(line, state);
   }
-  return { reviews: [...state.byId.values()], invalid: state.invalid };
+  return { reviews: [...state.byId.values()], invalid: state.invalid, unlinked: state.unlinked };
+}
+
+function parseLiveStartedEntry(filePath: string): LiveEventEntry | null {
+  try {
+    const obj = parseJsonObject(readFileSync(filePath, "utf8"));
+    if (obj?.event !== "started" || obj.source !== "live") return null;
+    const reviewer = asMember(obj.reviewer, REVIEWERS);
+    const headCommit = asOid(obj.headCommit);
+    const at = stringProp(obj, "at");
+    if (!reviewer || !headCommit || !at || !Number.isFinite(Date.parse(at))) return null;
+    return { reviewer, headCommit, startedAtMs: Date.parse(at) };
+  } catch {
+    return null;
+  }
+}
+
+function collectDayLiveRuns(dayDir: string, entries: LiveEventEntry[]): void {
+  if (!isRealDirectory(dayDir)) return;
+  for (const file of readDirSorted(dayDir)) {
+    if (!file.endsWith(".started.json")) continue;
+    const entry = parseLiveStartedEntry(path.join(dayDir, file));
+    if (entry) entries.push(entry);
+  }
+}
+
+function loadExistingLiveRuns(ledgerDir: string): LiveEventEntry[] {
+  const v1 = path.join(ledgerDir, "v1");
+  if (!isRealDirectory(v1)) return [];
+  const entries: LiveEventEntry[] = [];
+  for (const day of readDirSorted(v1)) collectDayLiveRuns(path.join(v1, day), entries);
+  return entries;
+}
+
+function matchesLiveRun(item: ExtractedReview, liveRuns: readonly LiveEventEntry[]): boolean {
+  const itemMs = Date.parse(item.startedAt);
+  return liveRuns.some(
+    live =>
+      live.reviewer === item.receipt.reviewer && live.headCommit === item.receipt.headCommit && Math.abs(live.startedAtMs - itemMs) <= LIVE_DEDUP_WINDOW_MS,
+  );
 }
 
 function writeOnceJson(filePath: string, payload: unknown): "written" | "exists" {
@@ -481,6 +572,16 @@ function writeOnceJson(filePath: string, payload: unknown): "written" | "exists"
 
 function ledgerEventPath(ledgerDir: string, at: string, id: string, event: "started" | "finished"): string {
   return path.join(ledgerDir, "v1", at.slice(0, 10), `${id}.${event}.json`);
+}
+
+function buildAttempts(item: ExtractedReview): { durationMs: number; outcome: ExtractedReview["outcome"] }[] {
+  const priorCount = Math.max(0, item.receipt.attempts - 1);
+  const attempts: { durationMs: number; outcome: ExtractedReview["outcome"] }[] = [];
+  for (let i = 0; i < priorCount; i++) {
+    attempts.push({ durationMs: 0, outcome: { status: "failed", reason: "reviewer-exit" } });
+  }
+  attempts.push({ durationMs: item.durationMs, outcome: item.outcome });
+  return attempts;
 }
 
 function writeExtractedPair(ledgerDir: string, item: ExtractedReview, dryRun: boolean): "written" | "exists" {
@@ -518,7 +619,7 @@ function writeExtractedPair(ledgerDir: string, item: ExtractedReview, dryRun: bo
     at: item.finishedAt,
     source: "backfill",
     durationMs: item.durationMs,
-    attempts: [{ durationMs: item.durationMs, outcome: item.outcome }],
+    attempts: buildAttempts(item),
     actualModel: item.receipt.actualModel,
     outcome: item.outcome,
   };
@@ -534,23 +635,57 @@ function increment(counts: Record<string, number>, key: string): void {
 function collectTranscriptReviews(
   files: readonly string[],
   resolveRepo: (dir: string | null) => string | null,
-): { unique: Map<string, ExtractedReview>; skippedInvalid: number } {
+): { unique: Map<string, ExtractedReview>; skippedInvalid: number; unlinkedReceipts: number } {
   const unique = new Map<string, ExtractedReview>();
   let skippedInvalid = 0;
+  let unlinkedReceipts = 0;
   for (const file of files) {
-    const { reviews, invalid } = parseTranscriptFile(file, resolveRepo);
+    const { reviews, invalid, unlinked } = parseTranscriptFile(file, resolveRepo);
     skippedInvalid += invalid;
+    unlinkedReceipts += unlinked;
     for (const review of reviews) {
       if (!unique.has(review.id)) unique.set(review.id, review);
     }
   }
-  return { unique, skippedInvalid };
+  return { unique, skippedInvalid, unlinkedReceipts };
 }
 
 function collectJsonlFiles(sources: readonly string[]): string[] {
   const files: string[] = [];
   for (const source of sources) walkJsonl(source, files);
   return files;
+}
+
+function resolveExplicitSource(source: string): string {
+  const resolved = path.resolve(source);
+  if (!existsSync(resolved)) throw new Error(`Source directory does not exist: ${source}`);
+  const real = realpathSync(resolved);
+  if (!statSync(real).isDirectory()) throw new Error(`Source path is not a directory: ${source}`);
+  return real;
+}
+
+function persistReviews(
+  items: Iterable<ExtractedReview>,
+  ledgerDir: string,
+  dryRun: boolean,
+  liveRuns: readonly LiveEventEntry[],
+): { written: number; skippedExisting: number; skippedLiveDuplicate: number; byReviewer: Record<string, number>; byRepo: Record<string, number> } {
+  let written = 0;
+  let skippedExisting = 0;
+  let skippedLiveDuplicate = 0;
+  const byReviewer: Record<string, number> = {};
+  const byRepo: Record<string, number> = {};
+  for (const item of items) {
+    if (matchesLiveRun(item, liveRuns)) {
+      skippedLiveDuplicate += 1;
+      continue;
+    }
+    if (writeExtractedPair(ledgerDir, item, dryRun) === "written") written += 1;
+    else skippedExisting += 1;
+    increment(byReviewer, item.receipt.reviewer);
+    increment(byRepo, item.repo ?? "(unknown)");
+  }
+  return { written, skippedExisting, skippedLiveDuplicate, byReviewer, byRepo };
 }
 
 /** Backfill historical Claude transcript review receipts into the v1 review ledger. */
@@ -561,21 +696,11 @@ export function backfillReviews(options: {
   readonly rootDir?: string;
 }): BackfillSummary {
   const ledgerDir = options.ledgerDir ? path.resolve(options.ledgerDir) : defaultLedgerDir();
-  const sources = options.sources?.length ? options.sources.map(dir => path.resolve(dir)) : defaultSources();
+  const sources = options.sources?.length ? options.sources.map(dir => realpathSync(path.resolve(dir))) : defaultSources();
   const dryRun = options.dryRun ?? false;
   const files = collectJsonlFiles(sources);
-  const { unique, skippedInvalid } = collectTranscriptReviews(files, createRepoResolver(buildKnownRepoIndex(options.rootDir ?? ROOT)));
-
-  let written = 0;
-  let skippedExisting = 0;
-  const byReviewer: Record<string, number> = {};
-  const byRepo: Record<string, number> = {};
-  for (const item of unique.values()) {
-    if (writeExtractedPair(ledgerDir, item, dryRun) === "written") written += 1;
-    else skippedExisting += 1;
-    increment(byReviewer, item.receipt.reviewer);
-    increment(byRepo, item.repo ?? "(unknown)");
-  }
+  const { unique, skippedInvalid, unlinkedReceipts } = collectTranscriptReviews(files, createRepoResolver(buildKnownRepoIndex(options.rootDir ?? ROOT)));
+  const persisted = persistReviews(unique.values(), ledgerDir, dryRun, loadExistingLiveRuns(ledgerDir));
 
   return {
     dryRun,
@@ -583,11 +708,9 @@ export function backfillReviews(options: {
     sources,
     filesScanned: files.length,
     receiptsFound: unique.size,
-    written,
-    skippedExisting,
     skippedInvalid,
-    byReviewer,
-    byRepo,
+    unlinkedReceipts,
+    ...persisted,
   };
 }
 
@@ -607,10 +730,7 @@ export function run(args: string[]): number {
       console.log(USAGE);
       return 0;
     }
-    const explicitSources = values.source ?? [];
-    for (const source of explicitSources) {
-      if (!existsSync(path.resolve(source))) throw new Error(`Source directory does not exist: ${source}`);
-    }
+    const explicitSources = (values.source ?? []).map(resolveExplicitSource);
     const summary = backfillReviews({
       ...(explicitSources.length > 0 ? { sources: explicitSources } : {}),
       ...(values.ledger ? { ledgerDir: values.ledger } : {}),
