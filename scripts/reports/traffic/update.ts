@@ -5,7 +5,7 @@ import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/
 import { runGh } from "../../../src/gh";
 import { plural } from "../../../src/text";
 import { profileCheckout } from "../contributions/update";
-import { type DayTraffic, parseTraffic, parseViews, recordTraffic, serializeTraffic, TRAFFIC_FILE } from "./history";
+import { type DayTraffic, fillWindow, parseTraffic, parseViews, recordTraffic, serializeTraffic, TRAFFIC_FILE } from "./history";
 
 const USAGE = `Usage: bun run traffic [--profile DIR]
        scripts/reports/updateTraffic.ts [same options]
@@ -26,7 +26,9 @@ Requires an authenticated gh CLI. Prints JSON; progress goes to stderr.
 const ROOT = path.resolve(import.meta.dir, "../../..");
 
 function fetchViews(repo: string): Map<string, DayTraffic> {
-  return parseViews(repo, JSON.parse(runGh(["api", `repos/${repo}/traffic/views?per=day`])));
+  // GitHub's window ends the day before the UTC date it answers on; take that date before asking.
+  const today = new Date().toISOString().slice(0, 10);
+  return fillWindow(parseViews(repo, JSON.parse(runGh(["api", `repos/${repo}/traffic/views?per=day`]))), today);
 }
 
 function main(args: string[]) {

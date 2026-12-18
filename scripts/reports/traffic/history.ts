@@ -1,3 +1,4 @@
+import { addDays } from "../../../skills/merged-commits/scripts/day";
 import { isDate } from "../contributions/history";
 
 /**
@@ -22,7 +23,7 @@ type RepositoryTraffic = Record<string, DayTraffic>;
 
 export interface Traffic {
   schemaVersion: 1;
-  /** When the latest fetch began; no day is after its UTC date. */
+  /** When the latest run finished fetching; no day is after its UTC date. */
   asOf: string;
   /** UTC calendar days, as GitHub buckets traffic. */
   days: Record<string, RepositoryTraffic>;
@@ -111,6 +112,23 @@ export function parseViews(repo: string, response: unknown): Map<string, DayTraf
     days.set(date, { views: day.count, uniques: day.uniques });
   }
   return days;
+}
+
+/** The days GitHub's traffic window covers when fetched on UTC date `today`: the 14 before it. */
+const WINDOW_DAYS = 14;
+
+/**
+ * GitHub's days with every day of its window that it left out counted as no
+ * views, so a quiet day is recorded as one and replaces an earlier count. Days
+ * it reports outside that window are kept as they are.
+ */
+export function fillWindow(days: Map<string, DayTraffic>, today: string): Map<string, DayTraffic> {
+  const filled = new Map(days);
+  for (let back = WINDOW_DAYS; back >= 1; back--) {
+    const date = addDays(today, -back);
+    if (!filled.has(date)) filled.set(date, { views: 0, uniques: 0 });
+  }
+  return new Map([...filled].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 function sortedKeys<T>(record: Record<string, T>): Record<string, T> {
