@@ -3,6 +3,8 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/scripts/github";
+import { git } from "../../../src/git";
+import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
 import { reviewLedgerDir } from "../../../src/reviewSync";
 import { buildPublicReviewsSummary } from "./aggregate";
 import { type FetchRepoPrs, fetchRepoPrsViaGh, type GitHubPrRecord } from "./githubPrs";
@@ -211,6 +213,30 @@ function parsePositiveInt(raw: string | undefined, flag: string): number | undef
   return Number(raw);
 }
 
+function resolveOfflineAllowedRepos(): string[] {
+  const manifest = loadManifest(ROOT);
+  const origin = git(ROOT, ["remote", "get-url", "origin"]);
+  const workspace = origin.status === 0 ? parseGitHubRepo(origin.stdout) : null;
+  return workspace ? includingWorkspace(manifest.repos, workspace) : [...manifest.repos];
+}
+
+function resolveAllowedRepos(skipGithub: boolean): string[] {
+  if (skipGithub) return resolveOfflineAllowedRepos();
+  const { repos, workspace } = matrixScope(ROOT);
+  return includingWorkspace(repos, workspace);
+}
+
+function assertValidCliFlags(
+  positionals: readonly string[],
+  values: { "local-only": boolean; "r2-only": boolean; "skip-github": boolean; out?: string; "mirror-r2": boolean },
+): void {
+  if (positionals.length > 0) throw new Error(`Unexpected positional argument '${positionals[0]}'.`);
+  if (values["local-only"] && values["r2-only"]) throw new Error("Choose either --local-only or --r2-only, not both.");
+  if (values["skip-github"] && (!values.out || values["mirror-r2"])) {
+    throw new Error("--skip-github bypasses GitHub public-visibility checks, so it requires an explicit --out path and cannot be combined with --mirror-r2.");
+  }
+}
+
 async function runInner(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -233,11 +259,9 @@ async function runInner(argv: string[]): Promise<number> {
     process.stdout.write(USAGE);
     return 0;
   }
-  if (positionals.length > 0) throw new Error(`Unexpected positional argument '${positionals[0]}'.`);
-  if (values["local-only"] && values["r2-only"]) throw new Error("Choose either --local-only or --r2-only, not both.");
+  assertValidCliFlags(positionals, values);
 
-  const { repos, workspace } = matrixScope(ROOT);
-  const allowedRepos = includingWorkspace(repos, workspace);
+  const allowedRepos = resolveAllowedRepos(values["skip-github"]);
   const receipt = await generateReviewsReport({
     outPath: values.out ? path.resolve(values.out) : defaultReviewsSummaryPath(),
     allowedRepos,

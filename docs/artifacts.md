@@ -31,7 +31,8 @@ matrix-artifacts/
 ```
 
 It is not a Git repository and holds no secrets. Everything in it is
-regenerable by capturing again, so it needs no backup.
+regenerable by capturing again (or rerunning `bun run reviews:report` for
+`reviews/summary.json`), so it needs no backup.
 
 ## Commands
 

@@ -22,8 +22,26 @@ export interface R2PullResult {
   readonly errors: readonly string[];
 }
 
+interface TelemetryR2Defaults {
+  readonly configured: boolean;
+  readonly bucket?: string;
+  readonly endpoint?: string;
+  readonly region?: string;
+  readonly prefix?: string;
+  readonly envFile?: string;
+  readonly accessKeyIdEnv?: string;
+  readonly secretAccessKeyEnv?: string;
+}
+
 const EVENT_KEY_SUFFIX = /^v1\/events\/(\d{4}-\d{2}-\d{2})\/([A-Za-z0-9._-]+\.json)$/;
 const PULL_CONCURRENCY = 8;
+const R2_ENV_KEYS = [
+  "AGENT_TOOL_REVIEWS_R2_BUCKET",
+  "AGENT_TOOL_REVIEWS_R2_ENDPOINT",
+  "AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID",
+  "AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY",
+  "AGENT_TOOL_REVIEWS_R2_ENV_FILE",
+];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -49,7 +67,6 @@ function parseEnvLine(rawLine: string): [string, string] | null {
   return [key, quoted ? raw.slice(1, -1) : raw];
 }
 
-/** Parse plain `KEY=VALUE` lines from a local env file without shell execution. */
 function parseSimpleEnvFile(source: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of source.split(/\r?\n/)) {
@@ -68,16 +85,6 @@ function readEnvFileValues(filePath: string | undefined, required: boolean): Rec
   return parseSimpleEnvFile(readFileSync(filePath, "utf8"));
 }
 
-interface TelemetryR2Defaults {
-  readonly bucket?: string;
-  readonly endpoint?: string;
-  readonly region?: string;
-  readonly prefix?: string;
-  readonly envFile?: string;
-  readonly accessKeyIdEnv?: string;
-  readonly secretAccessKeyEnv?: string;
-}
-
 function optTrim(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
@@ -90,13 +97,20 @@ function expandEnvFile(rawEnvFile: string | undefined, cfgPath: string, env: Nod
 }
 
 function parseTelemetryR2Defaults(raw: unknown, cfgPath: string, env: NodeJS.ProcessEnv): TelemetryR2Defaults {
-  if (!isRecord(raw) || raw.schemaVersion !== 1 || !isRecord(raw.reviews) || raw.reviews.enabled !== true) return {};
+  if (!isRecord(raw) || raw.schemaVersion !== 1) {
+    throw new Error(`Malformed telemetry config '${cfgPath}': expected schemaVersion 1.`);
+  }
+  if (raw.reviews === undefined) return { configured: false };
+  if (!isRecord(raw.reviews)) throw new Error(`Malformed telemetry config '${cfgPath}': 'reviews' must be an object.`);
+  if (raw.reviews.enabled !== true) return { configured: false };
   const creds = isRecord(raw.reviews.credentials) ? raw.reviews.credentials : undefined;
   return {
+    configured: true,
     bucket: optTrim(raw.reviews.bucket),
     endpoint: optTrim(raw.reviews.endpoint),
     region: optTrim(raw.reviews.region),
-    prefix: optTrim(raw.reviews.prefix),
+    // Preserve an explicit empty string prefix ("") instead of falling back to "reviews".
+    prefix: typeof raw.reviews.prefix === "string" ? raw.reviews.prefix.trim().replace(/^\/+|\/+$/g, "") : undefined,
     envFile: expandEnvFile(optTrim(creds?.envFile), cfgPath, env),
     accessKeyIdEnv: optTrim(creds?.accessKeyIdEnv),
     secretAccessKeyEnv: optTrim(creds?.secretAccessKeyEnv),
@@ -105,12 +119,15 @@ function parseTelemetryR2Defaults(raw: unknown, cfgPath: string, env: NodeJS.Pro
 
 function readTelemetryR2Defaults(env: NodeJS.ProcessEnv): TelemetryR2Defaults {
   const cfgPath = telemetryConfigPath(env);
-  if (!existsSync(cfgPath) || !lstatSync(cfgPath).isFile()) return {};
+  if (!existsSync(cfgPath)) return { configured: false };
+  if (!lstatSync(cfgPath).isFile()) throw new Error(`Telemetry config '${cfgPath}' must be a regular file.`);
+  let raw: unknown;
   try {
-    return parseTelemetryR2Defaults(JSON.parse(readFileSync(cfgPath, "utf8")), cfgPath, env);
+    raw = JSON.parse(readFileSync(cfgPath, "utf8"));
   } catch {
-    return {};
+    throw new Error(`Telemetry config '${cfgPath}' contains malformed JSON.`);
   }
+  return parseTelemetryR2Defaults(raw, cfgPath, env);
 }
 
 function isSafeEndpoint(raw: string): boolean {
@@ -124,26 +141,53 @@ function isSafeEndpoint(raw: string): boolean {
   }
 }
 
-function pickSetting(env: NodeJS.ProcessEnv, fileVals: Record<string, string>, name: string, fallback = ""): string {
-  return env[name]?.trim() || fileVals[name]?.trim() || fallback;
+function pickValue(primary: Record<string, string>, secondary: NodeJS.ProcessEnv, name: string, fallback = ""): string {
+  return primary[name]?.trim() || secondary[name]?.trim() || fallback;
 }
 
-/** Resolve R2 pull target from environment variables, optional env file, or telemetry.json. */
+function pickPrefix(primary: Record<string, string>, secondary: NodeJS.ProcessEnv, fallback: string | undefined): string {
+  const fromPrimary = primary.AGENT_TOOL_REVIEWS_R2_PREFIX;
+  if (fromPrimary !== undefined) return fromPrimary.trim().replace(/^\/+|\/+$/g, "");
+  const fromSecondary = secondary.AGENT_TOOL_REVIEWS_R2_PREFIX;
+  if (fromSecondary !== undefined) return fromSecondary.trim().replace(/^\/+|\/+$/g, "");
+  return fallback ?? "reviews";
+}
+
+function resolveCredentialSources(
+  env: NodeJS.ProcessEnv,
+  defaults: TelemetryR2Defaults,
+  explicitFile: string | undefined,
+): { first: Record<string, string>; second: Record<string, string | undefined> } {
+  const explicitVals = readEnvFileValues(explicitFile, Boolean(explicitFile));
+  const telemetryVals = explicitFile ? {} : readEnvFileValues(defaults.envFile, Boolean(defaults.envFile));
+  if (explicitFile) return { first: explicitVals, second: env };
+  return { first: env as Record<string, string>, second: { ...telemetryVals, ...explicitVals } };
+}
+
+/**
+ * Resolve R2 pull target from explicit `--r2-env-file`, environment variables,
+ * or `telemetry.json`. Returns `null` only when no R2 config is enabled; throws
+ * fail-closed when configuration is present but incomplete or malformed.
+ */
 export function resolveR2PullTarget(options: { env?: NodeJS.ProcessEnv; envFile?: string } = {}): R2PullTarget | null {
   const env = options.env ?? process.env;
   const defaults = readTelemetryR2Defaults(env);
-  const explicitFile = options.envFile ?? env.AGENT_TOOL_REVIEWS_R2_ENV_FILE?.trim();
-  const fileVals = readEnvFileValues(explicitFile || defaults.envFile, Boolean(explicitFile));
+  const explicitFile = options.envFile?.trim() || env.AGENT_TOOL_REVIEWS_R2_ENV_FILE?.trim();
+  const hasAnyEnv = R2_ENV_KEYS.some(key => Boolean(env[key]?.trim()));
+  if (!defaults.configured && !explicitFile && !hasAnyEnv) return null;
 
-  const bucket = pickSetting(env, fileVals, "AGENT_TOOL_REVIEWS_R2_BUCKET", defaults.bucket);
-  const endpoint = pickSetting(env, fileVals, "AGENT_TOOL_REVIEWS_R2_ENDPOINT", defaults.endpoint).replace(/\/+$/, "");
-  const accessKeyId = pickSetting(env, fileVals, defaults.accessKeyIdEnv ?? "AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID");
-  const secretAccessKey = pickSetting(env, fileVals, defaults.secretAccessKeyEnv ?? "AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY");
-  if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) return null;
+  const { first, second } = resolveCredentialSources(env, defaults, explicitFile);
+  const bucket = pickValue(first, second, "AGENT_TOOL_REVIEWS_R2_BUCKET", defaults.bucket);
+  const endpoint = pickValue(first, second, "AGENT_TOOL_REVIEWS_R2_ENDPOINT", defaults.endpoint).replace(/\/+$/, "");
+  const accessKeyId = pickValue(first, second, defaults.accessKeyIdEnv ?? "AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID");
+  const secretAccessKey = pickValue(first, second, defaults.secretAccessKeyEnv ?? "AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY");
+  if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) {
+    throw new Error("Incomplete R2 review telemetry configuration: bucket, endpoint, and credentials are required when R2 sync is configured.");
+  }
   if (!isSafeEndpoint(endpoint)) throw new Error(`Refusing unsafe R2 endpoint '${endpoint}'; expected https://.`);
 
-  const prefix = pickSetting(env, fileVals, "AGENT_TOOL_REVIEWS_R2_PREFIX", defaults.prefix ?? "reviews").replace(/^\/+|\/+$/g, "");
-  const region = pickSetting(env, fileVals, "AGENT_TOOL_REVIEWS_R2_REGION", defaults.region ?? "auto");
+  const prefix = pickPrefix(first, second, defaults.prefix);
+  const region = pickValue(first, second, "AGENT_TOOL_REVIEWS_R2_REGION", defaults.region ?? "auto");
   return { bucket, endpoint, region, prefix, accessKeyId, secretAccessKey };
 }
 
@@ -192,19 +236,23 @@ function localPathForKey(cacheDir: string, prefix: string, remoteKey: string): s
   return path.join(cacheDir, "v1", match[1]!, match[2]!);
 }
 
-async function downloadOne(client: S3Client, item: { key: string; dest: string }): Promise<string | null> {
-  try {
-    writePrivateAtomic(item.dest, await client.file(item.key).text());
-    return null;
-  } catch (error) {
-    return `${item.key}: ${error instanceof Error ? error.message : String(error)}`;
-  }
-}
-
 /** Return a target-scoped cache subdirectory so switching buckets or prefixes never mixes events. */
 export function scopedCacheDir(baseCacheDir: string, target: R2PullTarget): string {
   const hash = createHash("sha256").update(`${target.endpoint}\0${target.bucket}\0${target.prefix}`).digest("hex").slice(0, 16);
   return path.join(baseCacheDir, hash);
+}
+
+async function downloadOne(client: S3Client, item: { key: string; dest: string }): Promise<string | null> {
+  try {
+    const text = await client.file(item.key).text();
+    // Validate JSON object shape before caching so a corrupt response is never permanently cached.
+    const parsed = JSON.parse(text);
+    if (!isRecord(parsed) || parsed.schemaVersion !== 1) return `${item.key}: invalid v1 event payload`;
+    writePrivateAtomic(item.dest, text);
+    return null;
+  } catch (error) {
+    return `${item.key}: ${error instanceof Error ? error.message : String(error)}`;
+  }
 }
 
 /** Incrementally download any uncached immutable v1 review event files from private R2. */

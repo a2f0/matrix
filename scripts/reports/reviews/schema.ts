@@ -5,6 +5,9 @@ export type ReviewEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type ReviewVerdict = "CLEAN" | "SUGGESTION" | "MINOR" | "MAJOR" | "BLOCKER";
 export type PrState = "OPEN" | "MERGED" | "CLOSED";
 
+export const REVIEWERS: ReadonlySet<string> = new Set(["agy", "claude", "codex", "opencode"]);
+export const EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"]);
+export const VERDICTS: ReadonlySet<string> = new Set(["CLEAN", "SUGGESTION", "MINOR", "MAJOR", "BLOCKER"]);
 export const KNOWN_FAILURE_REASONS: ReadonlySet<string> = new Set([
   "timeout",
   "quota",
@@ -191,10 +194,27 @@ function assertAllowedPr(pr: PublicReviewedPr, allowedRepos: ReadonlySet<string>
   if (!pr.url.startsWith(expectedPrefix)) throw new Error(`Unexpected PR URL '${pr.url}' for ${pr.repo}.`);
 }
 
+const MODEL_PATTERN = /^[A-Za-z0-9._:/-]{1,120}$/;
+const VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,64}$/;
+
 function assertAllowedFailureReasons(failuresByReason: Readonly<Record<string, number>>): void {
   for (const reason of Object.keys(failuresByReason)) {
     if (!KNOWN_FAILURE_REASONS.has(reason)) {
       throw new Error(`Unknown failure reason '${reason}' in public summary failuresByReason.`);
+    }
+  }
+}
+
+function assertAllowedModelAndVersions(summary: PublicReviewsSummary): void {
+  for (const version of Object.keys(summary.agentToolVersionCoverage.versions)) {
+    if (!VERSION_PATTERN.test(version)) {
+      throw new Error(`Unsafe agentToolVersion '${version}' in public summary.`);
+    }
+  }
+  for (const group of summary.groups) {
+    assertExactKeys(group, GROUP_KEYS, "groups[]");
+    if (group.model !== null && !MODEL_PATTERN.test(group.model)) {
+      throw new Error(`Unsafe model identifier '${group.model}' in public summary.`);
     }
   }
 }
@@ -213,7 +233,7 @@ export function assertPublicSummarySafe(summary: PublicReviewsSummary, allowedRe
   for (const repo of summary.repositories) {
     if (!allowedRepos.has(repo)) throw new Error(`Unlisted repository '${repo}' in public summary repositories.`);
   }
-  for (const group of summary.groups) assertExactKeys(group, GROUP_KEYS, "groups[]");
+  assertAllowedModelAndVersions(summary);
   for (const day of summary.daily) assertExactKeys(day, DAY_KEYS, "daily[]");
   assertAllowedFailureReasons(summary.failuresByReason);
   for (const bucket of summary.blockingByRound) assertExactKeys(bucket, ROUND_KEYS, "blockingByRound[]");

@@ -100,10 +100,14 @@ function escapeXml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function listBucketXml(bucket: string, keyPrefix: string, objects: Map<string, string>): Response {
+function listBucketXml(bucket: string, keyPrefix: string, objects: Map<string, string>, token: string | null, pageSize: number): Response {
   const matched = [...objects.keys()].filter(k => k.startsWith(keyPrefix)).sort();
-  const items = matched.map(k => `<Contents><Key>${escapeXml(k)}</Key><Size>${objects.get(k)!.length}</Size></Contents>`).join("");
-  const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>${escapeXml(bucket)}</Name><Prefix>${escapeXml(keyPrefix)}</Prefix><KeyCount>${matched.length}</KeyCount><IsTruncated>false</IsTruncated>${items}</ListBucketResult>`;
+  const start = token ? Number(token) : 0;
+  const slice = matched.slice(start, start + pageSize);
+  const isTruncated = start + slice.length < matched.length;
+  const nextTag = isTruncated ? `<NextContinuationToken>${start + slice.length}</NextContinuationToken>` : "";
+  const items = slice.map(k => `<Contents><Key>${escapeXml(k)}</Key><Size>${objects.get(k)!.length}</Size></Contents>`).join("");
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>${escapeXml(bucket)}</Name><Prefix>${escapeXml(keyPrefix)}</Prefix><KeyCount>${slice.length}</KeyCount><IsTruncated>${isTruncated ? "true" : "false"}</IsTruncated>${nextTag}${items}</ListBucketResult>`;
   return new Response(xml, { status: 200, headers: { "Content-Type": "application/xml" } });
 }
 
@@ -113,9 +117,10 @@ function getObjectResponse(key: string, objects: Map<string, string>, failGetKey
   return body === undefined ? new Response("NoSuchKey", { status: 404 }) : new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
-function startMockS3(bucket: string, failGetKeys: ReadonlySet<string> = new Set()) {
+function startMockS3(bucket: string, failGetKeys: ReadonlySet<string> = new Set(), pageSize = 1000) {
   const objects = new Map<string, string>();
   let getCount = 0;
+  let listCount = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -127,7 +132,10 @@ function startMockS3(bucket: string, failGetKeys: ReadonlySet<string> = new Set(
         return new Response(null, { status: 200, headers: { ETag: '"ok"' } });
       }
       if (req.method !== "GET") return new Response("MethodNotAllowed", { status: 405 });
-      if (url.searchParams.get("list-type") === "2") return listBucketXml(bucket, url.searchParams.get("prefix") ?? "", objects);
+      if (url.searchParams.get("list-type") === "2") {
+        listCount += 1;
+        return listBucketXml(bucket, url.searchParams.get("prefix") ?? "", objects, url.searchParams.get("continuation-token"), pageSize);
+      }
       getCount += 1;
       return getObjectResponse(key, objects, failGetKeys);
     },
@@ -138,6 +146,9 @@ function startMockS3(bucket: string, failGetKeys: ReadonlySet<string> = new Set(
     objects,
     get getCount() {
       return getCount;
+    },
+    get listCount() {
+      return listCount;
     },
   };
 }
@@ -552,4 +563,102 @@ test("generateReviewsReport enforces GitHub public visibility, fails on R2 downl
   } finally {
     chmodSync(path.join(lockedLedger, "v1"), 0o700);
   }
+});
+
+test("resolveR2PullTarget fails closed on broken/incomplete R2 config, honors explicit --r2-env-file precedence and empty prefix, and pullReviewsFromR2 paginates", async () => {
+  const dir = makeTempDir();
+  // Malformed telemetry.json throws instead of silently falling back to local-only.
+  const badTelemetry = path.join(dir, "bad.json");
+  writeFileSync(badTelemetry, "{broken");
+  expect(() => resolveR2PullTarget({ env: { AGENT_TOOL_TELEMETRY_CONFIG: badTelemetry } })).toThrow(/malformed JSON/);
+
+  // Enabled telemetry.json without credentials throws instead of silently returning null.
+  const incompleteTelemetry = path.join(dir, "incomplete.json");
+  writeFileSync(incompleteTelemetry, JSON.stringify({ schemaVersion: 1, reviews: { enabled: true, bucket: "b", endpoint: "https://e.example" } }));
+  expect(() => resolveR2PullTarget({ env: { AGENT_TOOL_TELEMETRY_CONFIG: incompleteTelemetry } })).toThrow(/Incomplete R2/);
+
+  // Explicit --r2-env-file wins over ambient env credentials, and explicit empty prefix "" is preserved.
+  const envFile = path.join(dir, "reader.env");
+  writeFileSync(envFile, "AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID=reader-from-file\nAGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY=secret-from-file\n");
+  const emptyPrefixTelemetry = path.join(dir, "empty-prefix.json");
+  writeFileSync(
+    emptyPrefixTelemetry,
+    JSON.stringify({
+      schemaVersion: 1,
+      reviews: { enabled: true, bucket: "example-bucket", endpoint: "https://e.example", prefix: "" },
+    }),
+  );
+  const resolved = resolveR2PullTarget({
+    env: {
+      AGENT_TOOL_TELEMETRY_CONFIG: emptyPrefixTelemetry,
+      AGENT_TOOL_REVIEWS_R2_ACCESS_KEY_ID: "ambient-writer",
+      AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY: "ambient-secret",
+    },
+    envFile,
+  });
+  expect(resolved).toMatchObject({
+    bucket: "example-bucket",
+    prefix: "",
+    accessKeyId: "reader-from-file",
+    secretAccessKey: "secret-from-file",
+  });
+
+  // Paginated S3 listing pulls all pages and rejects corrupt JSON payloads before caching.
+  const pagedMock = startMockS3("example-bucket", new Set(), 1);
+  pagedMock.objects.set("v1/events/2026-12-18/a.started.json", JSON.stringify(started("a")));
+  pagedMock.objects.set("v1/events/2026-12-18/a.finished.json", JSON.stringify(finished("a", { durationMs: 30_000 })));
+  const pullRes = await pullReviewsFromR2(
+    {
+      bucket: "example-bucket",
+      endpoint: pagedMock.endpoint,
+      region: "auto",
+      prefix: "",
+      accessKeyId: "k",
+      secretAccessKey: "s",
+    },
+    path.join(dir, "paged-cache"),
+  );
+  expect(pagedMock.listCount).toBe(2);
+  expect(pullRes).toMatchObject({ remoteKeys: 2, downloaded: 2, errors: [] });
+});
+
+test("computes live-only duration percentiles, daily aggregates, and rejects unsafe model/version strings", () => {
+  const ledgerDir = makeTempDir();
+  writeEvent(ledgerDir, "2026-12-17", "r1.started.json", started("r1", { at: "2026-12-17T10:00:00.000Z", source: "live" }));
+  writeEvent(ledgerDir, "2026-12-17", "r1.finished.json", finished("r1", { at: "2026-12-17T10:01:00.000Z", source: "live", durationMs: 10_000 }));
+  writeEvent(ledgerDir, "2026-12-18", "r2.started.json", started("r2", { at: "2026-12-18T10:00:00.000Z", source: "live", headCommit: HEAD_2 }));
+  writeEvent(ledgerDir, "2026-12-18", "r2.finished.json", finished("r2", { at: "2026-12-18T10:02:00.000Z", source: "live", durationMs: 50_000 }));
+  writeEvent(ledgerDir, "2026-12-18", "bf.started.json", started("bf", { at: "2026-12-18T11:00:00.000Z", source: "backfill", headCommit: HEAD_3 }));
+  writeEvent(ledgerDir, "2026-12-18", "bf.finished.json", finished("bf", { at: "2026-12-18T11:10:00.000Z", source: "backfill", durationMs: 999_000 }));
+
+  const loaded = loadReviewLedgers([ledgerDir], Date.parse("2026-12-18T12:00:00.000Z"));
+  const { summary } = buildPublicReviewsSummary({
+    runs: loaded.runs,
+    carried: [],
+    allowedRepos: ["a2f0/agent-tool"],
+    prs: [],
+    generatedAt: "2026-12-18T12:00:00.000Z",
+  });
+  expect(summary.groups[0]).toMatchObject({
+    runs: 3,
+    liveRuns: 2,
+    backfillRuns: 1,
+    durationCount: 2,
+    p50DurationMs: 10_000,
+    p90DurationMs: 50_000,
+    maxDurationMs: 50_000,
+  });
+  expect(summary.daily).toEqual([
+    { date: "2026-12-17", runs: 1, liveRuns: 1, backfillRuns: 0, reviewed: 1, blocking: 0, failed: 0, abandoned: 0 },
+    { date: "2026-12-18", runs: 2, liveRuns: 1, backfillRuns: 1, reviewed: 2, blocking: 0, failed: 0, abandoned: 0 },
+  ]);
+  expect(() =>
+    assertPublicSummarySafe({ ...summary, groups: [{ ...summary.groups[0]!, model: "bad model with spaces!" }] }, new Set(["a2f0/agent-tool"])),
+  ).toThrow(/Unsafe model identifier/);
+  expect(() =>
+    assertPublicSummarySafe(
+      { ...summary, agentToolVersionCoverage: { liveRuns: 1, liveWithVersion: 1, versions: { "bad version!": 1 } } },
+      new Set(["a2f0/agent-tool"]),
+    ),
+  ).toThrow(/Unsafe agentToolVersion/);
 });
