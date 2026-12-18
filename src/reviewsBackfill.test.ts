@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { backfillReviews, extractTargetDir, matchRepoFromPath, parseTranscriptFile } from "../scripts/reports/reviews/backfill";
-import { tempDir } from "./testFixtures";
+import { SPAWNS, tempDir } from "./testFixtures";
 
 const SCRIPT = path.resolve(import.meta.dir, "../scripts/reports/reviewsBackfill.ts");
 const BASE_OID = "1".repeat(40);
@@ -23,6 +23,10 @@ describe("reviews backfill", () => {
     expect(extractTargetDir("export X=1\ncd /work/a\ncd /work/b\nagent-tool review claude", "/work/dotfiles")).toBe("/work/b");
     expect(extractTargetDir("(cd /work/sub && agent-tool review claude)", "/work/dotfiles")).toBe("/work/sub");
     expect(extractTargetDir('cd "$WT" && agent-tool review claude', "/work/dotfiles")).toBeNull();
+    expect(extractTargetDir('cd "$WT" && cd relative-repo && agent-tool review claude', "/work/dotfiles")).toBeNull();
+    expect(extractTargetDir('cd "$HOME"/github/tearleads && agent-tool review claude', "/work/dotfiles")).toBe(
+      path.join(process.env.HOME ?? "", "github", "tearleads"),
+    );
     expect(extractTargetDir("gh pr view 1 --repo a2f0/ct && agent-tool review claude", "/work/tearleads")).toBe("/work/tearleads");
     expect(extractTargetDir("agent-tool --repo=../pinned review claude", "/work/main")).toBe("/work/pinned");
     expect(extractTargetDir("cd /work/a && agent-tool review claude; cd /work/b && agent-tool review codex", "/work/dotfiles", "claude")).toBe("/work/a");
@@ -40,6 +44,7 @@ describe("reviews backfill", () => {
       ["matrix", "a2f0/matrix"],
     ]);
     expect(matchRepoFromPath("/Users/a2f0/tmp/unrelated", known)).toBeNull();
+    expect(matchRepoFromPath(process.env.HOME ?? "/Users/a2f0", known)).toBeNull();
     expect(matchRepoFromPath("/Users/a2f0/github/matrix-secrets", known)).toBeNull();
     expect(matchRepoFromPath("/Users/a2f0/github/unmanaged-wt/agent-tool-bump", known)).toBeNull();
     expect(matchRepoFromPath("/Users/a2f0/github/a2f0", known)).toBe("a2f0/a2f0");
@@ -275,10 +280,30 @@ describe("reviews backfill", () => {
     const first = backfillReviews({ sources: [path.join(root, "projects")], ledgerDir });
     expect(first.written).toBe(2);
     expect(first.skippedLiveDuplicate).toBe(1);
+    const startedFile = path.join(ledgerDir, "v1", "2026-12-11", `${fg.id}.started.json`);
     const finishedFile = path.join(ledgerDir, "v1", "2026-12-11", `${fg.id}.finished.json`);
+    expect(JSON.parse(readFileSync(startedFile, "utf8"))).toMatchObject({
+      schemaVersion: 1,
+      event: "started",
+      id: fg.id,
+      source: "backfill",
+      reviewer: "claude",
+      effort: "xhigh",
+      headCommit: HEAD_A,
+      baseCommit: BASE_OID,
+      branch: "feat/demo",
+      machineId: null,
+    });
     const finishedPayload = JSON.parse(readFileSync(finishedFile, "utf8"));
+    expect(finishedPayload).toMatchObject({
+      schemaVersion: 1,
+      event: "finished",
+      id: fg.id,
+      source: "backfill",
+      durationMs: 90_000,
+      outcome: { status: "reviewed", verdict: "MINOR" },
+    });
     expect(finishedPayload.attempts).toHaveLength(3);
-    expect(finishedPayload.outcome).toEqual({ status: "reviewed", verdict: "MINOR" });
 
     // Second run is a clean idempotent no-op with empty written breakdowns
     const second = backfillReviews({ sources: [path.join(root, "projects")], ledgerDir });
@@ -408,29 +433,114 @@ describe("reviews backfill", () => {
       finishedAt: "2026-12-14T11:01:30.000Z",
       durationMs: 90_000,
     });
-  });
 
-  test("CLI honors AGENT_TOOL_REVIEWS_DIR and rejects missing or non-directory --source", () => {
-    const root = tempDir("reviews-backfill-cli");
-    const srcDir = path.join(root, "src");
-    const ledgerDir = path.join(root, "ledger");
-    const notDir = path.join(root, "file.txt");
-    mkdirSync(srcDir, { recursive: true });
-    writeFileSync(notDir, "hello");
-
-    const ok = spawnSync(process.execPath, [SCRIPT, "--source", srcDir, "--dry-run"], {
-      env: { ...process.env, AGENT_TOOL_REVIEWS_DIR: ledgerDir },
-      encoding: "utf8",
+    // Reusing a tee log path on a retry attributes the retry to itself and updates the log path registration
+    const retryFile = path.join(root, "retry.jsonl");
+    const sharedLog = "/tmp/shared-review.md";
+    writeFileSync(
+      retryFile,
+      jsonl([
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T13:00:00.000Z",
+          cwd: "/Users/a2f0/github/agent-tool",
+          message: { content: [{ type: "tool_use", id: "tu_try1", name: "Bash", input: { command: `agent-tool review claude 2>&1 | tee ${sharedLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T13:10:00.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_try1", content: "Timed out" }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T13:11:00.000Z",
+          cwd: "/Users/a2f0/github/agent-tool",
+          message: { content: [{ type: "tool_use", id: "tu_try2", name: "Bash", input: { command: `agent-tool review claude 2>&1 | tee ${sharedLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T13:12:00.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_try2", content: `VERDICT: CLEAN\n${claudeReceipt}` }] },
+        },
+        // Later cat of /private/tmp/shared-review.md maps to tu_try2 (same ID, no duplicate)
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T13:15:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_cat_retry", name: "Bash", input: { command: `cat /private${sharedLog}` } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T13:15:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_cat_retry", content: claudeReceipt }] },
+        },
+        // Ambiguous cat of two same-reviewer logs is skipped as unlinked
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T14:00:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_amb1", name: "Bash", input: { command: "agent-tool review claude > /tmp/amb1.log" } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T14:01:00.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_amb1", content: "" }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T14:02:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_amb2", name: "Bash", input: { command: "agent-tool review claude > /tmp/amb2.log" } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T14:03:00.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_amb2", content: "" }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-14T14:04:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_amb_cat", name: "Bash", input: { command: "cat /tmp/amb1.log /tmp/amb2.log" } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-14T14:04:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_amb_cat", content: claudeReceipt }] },
+        },
+      ]),
+    );
+    const parsedRetry = parseTranscriptFile(retryFile, () => "a2f0/agent-tool");
+    expect(parsedRetry.reviews).toHaveLength(1);
+    expect(parsedRetry.reviews[0]).toMatchObject({
+      startedAt: "2026-12-14T13:11:00.000Z",
+      finishedAt: "2026-12-14T13:12:00.000Z",
+      durationMs: 60_000,
     });
-    expect(ok.status).toBe(0);
-    expect(JSON.parse(ok.stdout)).toMatchObject({ dryRun: true, ledgerDir, filesScanned: 0, written: 0 });
-
-    const missing = spawnSync(process.execPath, [SCRIPT, "--source", path.join(root, "nope")], { encoding: "utf8" });
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain("Source directory does not exist");
-
-    const fileErr = spawnSync(process.execPath, [SCRIPT, "--source", notDir], { encoding: "utf8" });
-    expect(fileErr.status).toBe(1);
-    expect(fileErr.stderr).toContain("Source path is not a directory");
+    expect(parsedRetry.unlinked).toBe(1);
   });
+
+  test(
+    "CLI honors AGENT_TOOL_REVIEWS_DIR and rejects missing or non-directory --source",
+    () => {
+      const root = tempDir("reviews-backfill-cli");
+      const srcDir = path.join(root, "src");
+      const ledgerDir = path.join(root, "ledger");
+      const notDir = path.join(root, "file.txt");
+      mkdirSync(srcDir, { recursive: true });
+      writeFileSync(notDir, "hello");
+
+      const ok = spawnSync(process.execPath, [SCRIPT, "--source", srcDir, "--dry-run"], {
+        env: { ...process.env, AGENT_TOOL_REVIEWS_DIR: ledgerDir },
+        encoding: "utf8",
+      });
+      expect(ok.status).toBe(0);
+      expect(JSON.parse(ok.stdout)).toMatchObject({ dryRun: true, ledgerDir, filesScanned: 0, written: 0 });
+
+      const missing = spawnSync(process.execPath, [SCRIPT, "--source", path.join(root, "nope")], { encoding: "utf8" });
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain("Source directory does not exist");
+
+      const fileErr = spawnSync(process.execPath, [SCRIPT, "--source", notDir], { encoding: "utf8" });
+      expect(fileErr.status).toBe(1);
+      expect(fileErr.stderr).toContain("Source path is not a directory");
+    },
+    SPAWNS,
+  );
 });
