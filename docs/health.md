@@ -160,15 +160,23 @@ output is removed. Never schedule `--deps` or
 that command and prints its report, scheduled with catch-up off so a missed
 night does not clean during the working day.
 
-Agent-review telemetry publishes on a nightly schedule too, using two dedicated
-standing clones (such as `~/github/matrix-hermes` and `~/github/tearleads-hermes`)
-that stay clean on `main`. The `--no-agent` script fast-forwards both clones
-(refusing dirty trees or other branches), uploads any pending local review
+Agent-review telemetry publishes on a nightly schedule too, as a Hermes
+`--no-agent` cron job running `~/.hermes/scripts/tearleads-reviews-metrics.sh`
+against two dedicated standing clones (`~/github/matrix-hermes` and
+`~/github/tearleads-hermes`) that stay clean on `main`. With each clone's
+pinned Bun from `.mise.toml` first on `PATH`, the script refuses dirty trees or
+other branches, fast-forwards both clones, runs `bun install --frozen-lockfile`
+when `HEAD` advances or `node_modules` is absent, uploads pending local review
 events with `bun run agent-tool reviews sync --json`, pulls R2 and joins public
 PR metadata with `bun run reviews:report --r2-env-file` (passing the read-only
-reader env file from `../matrix-secrets/tearleads/prod/reviews-reader.env`) to
-refresh `../matrix-artifacts/reviews/summary.json`, deploys `metrics.tearleads.com`
-from the `tearleads` clone with
-`./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, and verifies the
-live page with `agent-tool seo probe`. Because it writes outside Git and deploys
-directly from clean `main`, it needs no agent session or pull request.
+`../matrix-secrets/tearleads/prod/reviews-reader.env` file owned by `tearleads`'s
+reviews stack) to refresh `../matrix-artifacts/reviews/summary.json`, deploys
+`metrics.tearleads.com` from the `tearleads` clone with
+`./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, checks
+reachability and metadata with `agent-tool seo probe --page metrics.tearleads.com /`,
+and verifies that the live HTML contains `id="section-reviews"` and the newly
+generated UTC timestamp from `reviews:report`. Any non-zero exit aborts the run
+before deployment and reports the failing step so a failed pull never redeploys
+stale data; `deployProductionMetrics.sh` validates the summary schema and
+freshness and builds `packages/metrics` from clean `main` (which only accepts
+merges through required CI), so it needs no agent session or pull request.

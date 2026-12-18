@@ -608,7 +608,8 @@ a repository: linked Git worktrees (`<repo>-wt-*`, `<repo>-wt/<slice>`) or
 named, non-numbered sibling clones (`<repo>-issue<N>`, `<repo>-<slug>`,
 `<repo>-<slug>-review`), along with temporary sibling runtime directories
 created strictly for them. Standing checkouts — the canonical `<repo>` clone,
-numbered sibling clones (`<repo>2`, `<repo>3`, ...), clones of other
+numbered sibling clones (`<repo>2`, `<repo>3`, ...), dedicated scheduled-job
+clones (`<repo>-hermes`), clones of other
 repositories, and `checkouts/<name>` inside a matrix workspace — stay intact
 and return to their updated default branch on `reset`.
 
