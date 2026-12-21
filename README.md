@@ -10,7 +10,7 @@ matrix.json          Managed repositories and discovery settings
 checkouts/<name>/    One clone per repository (gitignored)
 src/                 The matrix CLI: sync, status, discover, audit, health, teardown, branches, deploy-secrets, sweep
 skills/              matrix's own skills, such as merged-commits
-scripts/reports/     Executable reports: mergedCommits.ts, updateContributions.ts, updateTraffic.ts, reviewsBackfill.ts, reviewsReport.ts, ciReport.ts, and deliveryReport.ts
+scripts/reports/     Executable reports: mergedCommits.ts, updateContributions.ts, updateTraffic.ts, reviewsBackfill.ts, reviewsReport.ts, ciReport.ts, deliveryReport.ts, and tearleadsProbes.ts
 scripts/secrets/     Backup entrypoint for ../matrix-secrets
 scripts/sentry/      Sentry MCP launcher for every harness
 scripts/testing/     The steps bun run check runs
@@ -51,6 +51,7 @@ bun run status
 | `bun run reviews:report [--out FILE] [--local-only] [--r2-only] [--skip-github] [--mirror-r2]` | Incrementally pull immutable v1 review ledger events from private R2 (`AGENT_TOOL_REVIEWS_R2_*`, `--r2-env-file`, or `telemetry.json`; `--mirror-r2` needs write access), verify public visibility via GitHub (`--skip-github` is for offline tests and requires `--out`), join PR metadata, and write `summary.json` outside Git (`../matrix-artifacts/reviews/summary.json`); its closed public schema (`schemaVersion` 2: caller-by-reviewer, diff-size, token usage, retry, turnaround, per-repository, and compact per-run rows) is `scripts/reports/reviews/schema.ts` |
 | `bun run ci:report [--out FILE] [--repo-dir DIR] [--cache-dir DIR] [--since YYYY-MM-DD] [--import FILE]... [--turbo-cache] [--mirror-r2] [--r2-env-file FILE]` | Merge `agent-tool ci timings --json` exports of a2f0/tearleads' `ci.yml`, `core.yml`, `protocol-models.yml`, and `kani-and-fuzz.yml` into a private run store (keyed by run id and attempt, so history outlives GitHub's 90 days), and write the closed-schema `ci-timings.json` outside Git (`../matrix-artifacts/tearleads/ci-timings.json`) |
 | `bun run delivery:report [--out FILE] [--since YYYY-MM-DD] [--traffic-file FILE] [--skip-live-traffic]` | Aggregate a2f0/tearleads' merged pull requests (counts, lead time, size, Conventional Commit types) and page-view trend from the profile repository's traffic history into the closed-schema `delivery.json` outside Git (`../matrix-artifacts/tearleads/delivery.json`) |
+| `bun run tearleads:probes [--out FILE] [--repo-dir DIR] [--force] [--probes CSV] [--timeout-ms MS] [--mirror-only] [--mirror-r2] [--r2-env-file FILE]` | Run a2f0/tearleads' fixed-hardware nightly performance and drift probes (using its pinned `.mise.toml` tools), validate `nightly-probes.json` against the closed v1 schema outside Git (`../matrix-artifacts/tearleads/nightly-probes.json`), and optionally merge and mirror to private R2 |
 | `bun run deslop [repo...] [--limit N] [--min-score N] [--include-tests] [--json]` | Rank source files by simplification leads (duplicated blocks, oversized files, long functions, suppression clusters, thin-wrapper cascades) in the workspace and each checkout, with `agent-tool deslop`; read-only |
 | `bun run state-machines [repo...] [--limit N] [--min-score N] [--json]` | Rank source files that look like implicit state machines (lifecycle booleans toggled together, status strings written from many places) in the workspace and each checkout, with `agent-tool state-machines`; read-only |
 | `bun run secrets:backup [dir] [--password-file f \| --no-password]` | Archive `../matrix-secrets`, GPG-encrypted unless `--no-password` |
@@ -155,7 +156,14 @@ the pass streaks of `kani-and-fuzz.yml`'s nightly `Kani proofs` and
 `protocol-models.yml` are reusable workflows `ci.yml` calls, so their own runs
 are only manual dispatches. `delivery:report` reads the profile repository's
 `traffic/views.json` (`bun run traffic`) and merges GitHub's current 14-day
-window in memory, without changing that file.
+window in memory, without changing that file. `tearleads:probes` wraps
+a2f0/tearleads' fixed-hardware nightly probes collector using that clone's
+pinned `.mise.toml` tools (without running `mise trust`), validates the
+append-only `nightly-probes.json` history against the closed v1 schema, and
+with `--mirror-r2` pulls and merges remote history before collecting and uploads
+the validated history to `<prefix>/nightly-probes/v1/a2f0/tearleads/nightly-probes.json`
+in the same private R2 bucket (`--mirror-only` validates, merges, and mirrors
+without running the collector).
 
 ## Managed repositories
 

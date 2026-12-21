@@ -3,11 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { S3Client } from "bun";
 import { runGh } from "../../../src/gh";
 import { checkoutPath } from "../../../src/manifest";
 import { isDate } from "../contributions/history";
-import { resolveR2PullTarget } from "../reviews/r2Pull";
+import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../reviews/r2Pull";
 import { artifactsRoot, writeFileAtomic } from "../shared/publish";
 import { buildCiTimingsSummary, type CiWorkflowConfig } from "./aggregate";
 import { assertCiTimingsSummary } from "./schema";
@@ -67,11 +66,7 @@ Options:
   --help                Show this help
 `;
 
-/** Read and write whole objects in a private remote mirror. */
-export interface RemoteStore {
-  read(key: string): Promise<string | null>;
-  write(key: string, text: string): Promise<void>;
-}
+export type { RemoteStore } from "../reviews/r2Pull";
 
 export interface ExportRequest {
   readonly workflow: string;
@@ -225,25 +220,11 @@ export async function generateCiReport(options: CiReportOptions): Promise<CiRepo
   return { outPath: options.outPath, generatedAt: summary.generatedAt, workflows: updated.map(item => item.receipt), mirroredKeys };
 }
 
-function s3RemoteStore(target: NonNullable<ReturnType<typeof resolveR2PullTarget>>): RemoteStore {
-  const { bucket, endpoint, region, accessKeyId, secretAccessKey } = target;
-  const client = new S3Client({ bucket, endpoint, region, accessKeyId, secretAccessKey });
-  return {
-    async read(key) {
-      const file = client.file(key);
-      return (await file.exists()) ? await file.text() : null;
-    },
-    async write(key, text) {
-      await client.write(key, text, { type: "application/json" });
-    },
-  };
-}
-
 function resolveRemote(mirrorR2: boolean, envFile: string | undefined): CiReportOptions["remote"] {
   if (!mirrorR2) return null;
   const target = resolveR2PullTarget({ envFile });
   if (!target) throw new Error("R2 configuration is required with --mirror-r2.");
-  return { store: s3RemoteStore(target), prefix: target.prefix };
+  return { store: createR2ObjectStore(target), prefix: target.prefix };
 }
 
 function validSince(since: string | undefined): string | undefined {
