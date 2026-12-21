@@ -3,8 +3,10 @@ import path from "node:path";
 import {
   EFFORTS,
   KNOWN_FAILURE_REASONS,
+  LEDGER_CALLERS,
   MODEL_PATTERN,
   REVIEWERS,
+  type ReviewCaller,
   type ReviewEffort,
   type ReviewerName,
   type ReviewVerdict,
@@ -33,6 +35,8 @@ interface RawStartedEvent {
   readonly timeoutMs: number;
   readonly maxAttempts: number;
   readonly agentToolVersion: string | null;
+  readonly requestedBy: ReviewCaller;
+  readonly diffBytes: number | null;
 }
 
 interface RawFinishedEvent {
@@ -44,6 +48,16 @@ interface RawFinishedEvent {
   readonly actualModel: string | null;
   readonly outcome: { readonly status: "reviewed"; readonly verdict: ReviewVerdict } | { readonly status: "failed"; readonly reason: string };
   readonly costUsd?: number | null;
+  readonly attemptCount: number | null;
+  readonly usage: RunUsage | null;
+}
+
+/** Token counts from a finished event's `usage`; missing sub-fields count as 0. */
+export interface RunUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
 }
 
 export interface RawCarriedEvent {
@@ -72,6 +86,10 @@ export type PairedReviewRun = {
   readonly durationMs: number | null;
   readonly costUsd: number | null;
   readonly agentToolVersion: string | null;
+  readonly requestedBy: ReviewCaller;
+  readonly diffBytes: number | null;
+  readonly attemptCount: number | null;
+  readonly usage: RunUsage | null;
 } & (
   | { readonly status: "reviewed"; readonly verdict: ReviewVerdict }
   | { readonly status: "failed"; readonly reason: string }
@@ -140,6 +158,26 @@ function parseStarted(raw: Record<string, unknown>): RawStartedEvent | null {
     timeoutMs: finiteNonNegative(raw.timeoutMs) ?? 600_000,
     maxAttempts: Math.max(1, Math.trunc(finiteNonNegative(raw.maxAttempts) ?? 2)),
     agentToolVersion: sanitizeSafeToken(raw.agentToolVersion, VERSION_PATTERN),
+    requestedBy: parseCaller(raw.requestedBy),
+    diffBytes: nonNegativeInteger(raw.diffBytes),
+  };
+}
+
+function parseCaller(value: unknown): ReviewCaller {
+  return typeof value === "string" && LEDGER_CALLERS.has(value) ? (value as ReviewCaller) : "unknown";
+}
+
+function nonNegativeInteger(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function parseUsage(raw: unknown): RunUsage | null {
+  if (!isRecord(raw)) return null;
+  return {
+    inputTokens: nonNegativeInteger(raw.inputTokens) ?? 0,
+    outputTokens: nonNegativeInteger(raw.outputTokens) ?? 0,
+    cacheReadTokens: nonNegativeInteger(raw.cacheReadTokens) ?? 0,
+    cacheCreationTokens: nonNegativeInteger(raw.cacheCreationTokens) ?? 0,
   };
 }
 
@@ -170,6 +208,8 @@ function parseFinished(raw: Record<string, unknown>): RawFinishedEvent | null {
     actualModel: sanitizeSafeToken(raw.actualModel, MODEL_PATTERN),
     outcome,
     costUsd: finiteNonNegative(raw.costUsd),
+    attemptCount: Array.isArray(raw.attempts) && raw.attempts.length > 0 ? raw.attempts.length : null,
+    usage: parseUsage(raw.usage),
   };
 }
 
@@ -245,6 +285,10 @@ function pairStarted(started: RawStartedEvent, finished: RawFinishedEvent | unde
     durationMs: finished?.durationMs ?? null,
     costUsd: finished?.costUsd ?? null,
     agentToolVersion: started.agentToolVersion,
+    requestedBy: started.requestedBy,
+    diffBytes: started.diffBytes,
+    attemptCount: finished?.attemptCount ?? null,
+    usage: finished?.usage ?? null,
   };
   if (finished) {
     return finished.outcome.status === "reviewed"
