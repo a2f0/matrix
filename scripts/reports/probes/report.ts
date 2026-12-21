@@ -17,6 +17,7 @@ import {
 } from "./schema";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
+const DEFAULT_COLLECTOR_WALL_TIMEOUT_MS = 40 * 60_000;
 const GIT_ENV_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"] as const;
 
 const USAGE = `Usage: bun run tearleads:probes [options]
@@ -154,6 +155,16 @@ function findBunExecutable(bunDirs: readonly string[], pinnedBun: string | null,
   return "bun";
 }
 
+function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv, pathValue: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: pathValue };
+  for (const key of GIT_ENV_VARS) delete env[key];
+  // Never expose R2 telemetry credentials to the Tearleads browser/live-site probe subprocess.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("AGENT_TOOL_REVIEWS_R2_")) delete env[key];
+  }
+  return env;
+}
+
 /**
  * Resolve the pinned Bun executable and `PATH` from `<repoDir>/.mise.toml`
  * directly on disk without ever running `mise trust`.
@@ -175,8 +186,7 @@ export function resolveMiseToolEnv(repoDir: string, baseEnv: NodeJS.ProcessEnv =
   }
 
   const existingPath = (baseEnv.PATH ?? "").split(path.delimiter).filter(Boolean);
-  const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: [...new Set([...bunDirs, ...otherDirs, ...existingPath])].join(path.delimiter) };
-  for (const key of GIT_ENV_VARS) delete env[key];
+  const env = sanitizeChildEnv(baseEnv, [...new Set([...bunDirs, ...otherDirs, ...existingPath])].join(path.delimiter));
   return { bunBin: findBunExecutable(bunDirs, pinnedBun, repoDir, installs), env };
 }
 
@@ -204,15 +214,18 @@ export function runTearleadsCollector(request: CollectorRequest, baseEnv: NodeJS
   if (request.force) args.push("--force");
   if (request.probes?.length) args.push("--probes", request.probes.join(","));
   if (request.timeoutMs !== undefined) args.push("--timeout-ms", String(request.timeoutMs));
+  const wallTimeoutMs = Math.max(DEFAULT_COLLECTOR_WALL_TIMEOUT_MS, (request.timeoutMs ?? 300_000) * 8);
   const result = spawnSync(bunBin, args, {
     cwd: request.repoDir,
     env,
     encoding: "utf8",
     maxBuffer: 1 << 24,
+    timeout: wallTimeoutMs,
+    killSignal: "SIGTERM",
     stdio: ["ignore", "pipe", "inherit"],
   });
   if (result.error) throw new Error(`Could not run Tearleads metrics:nightly-probes: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`Tearleads metrics:nightly-probes exited ${result.status}.`);
+  if (result.status !== 0) throw new Error(`Tearleads metrics:nightly-probes exited ${result.status ?? result.signal ?? "unknown"}.`);
   return parseCollectorReceipt(result.stdout);
 }
 
@@ -273,6 +286,8 @@ async function uploadMergedRemote(
       if (mergedText !== serializeHistory(localHistory)) writeFileAtomic(options.outPath, mergedText);
     }
   }
+  // Bun's S3Client.write has no conditional If-Match/ETag put; re-merging above narrows
+  // the race window, and docs/artifacts.md specifies one R2 writer at a time.
   await options.remote.store.write(key, serializeHistory(history));
   return { history, mirroredR2Key: key };
 }

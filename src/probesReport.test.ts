@@ -556,10 +556,12 @@ test("resolves pinned .mise.toml tools onto PATH with Bun first without invoking
     MISE_DATA_DIR: miseData,
     PATH: "/usr/bin:/bin",
     GIT_DIR: "/should/be/removed",
+    AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY: "should-not-leak",
   });
   expect(resolved.bunBin).toBe(path.join(bunBinDir, "bun"));
   expect(resolved.env.PATH?.split(path.delimiter).slice(0, 3)).toEqual([bunBinDir, rustDir, binaryenBinDir]);
   expect(resolved.env.GIT_DIR).toBeUndefined();
+  expect(resolved.env.AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY).toBeUndefined();
 
   // Fails closed when .mise.toml pins a Bun version that is not installed.
   const missingBunRepo = path.join(dir, "missing-bun");

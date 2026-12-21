@@ -189,11 +189,14 @@ clones (`~/github/matrix-hermes` and `~/github/tearleads-hermes`, with
    unchanged and all probes succeeded) and enforces a per-probe timeout
    (`--timeout-ms`). Isolate failures in this step as a soft warning so a
    transient browser, Playwright, or network hiccup never blocks publishing
-   fresh Reviews, CI timings, and Delivery data.
+   fresh Reviews, CI timings, and Delivery data: if probes fail and leave
+   `nightly-probes.json` missing or stale past Tearleads' freshness limit, step
+   5 passes `--without-nightly-probes` rather than aborting the whole deploy.
 5. **Deploy and post-deploy verification:** from `~/github/tearleads-hermes`,
-   run `./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, which
-   validates external feed schemas and freshness and builds `packages/metrics`
-   from clean `main`. After deploy, run
+   run `./scripts/deploy/deployProductionMetrics.sh --skip-terraform` (adding
+   `--without-nightly-probes` only when step 4 failed and left the probes feed
+   unusable), which validates external feed schemas and freshness and builds
+   `packages/metrics` from clean `main`. After deploy, run
    `agent-tool seo probe --page metrics.tearleads.com /`, and verify the live
    site in a bounded retry loop (6 attempts, 5 seconds apart,
    `Cache-Control: no-cache`) covering rendered section IDs
