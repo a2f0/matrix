@@ -369,14 +369,25 @@ function assertRunRow(row: unknown, repoCount: number): void {
   assertEnum(bucket, BUCKETS, "runRows diffBucket");
 }
 
+/** Every numeric field of a v2 section object must be a finite, non-negative number (or null). */
+function assertNumbers(value: object, label: string): void {
+  for (const [key, field] of Object.entries(value)) {
+    if (typeof field === "number" && (!Number.isFinite(field) || field < 0))
+      throw new Error(`Public summary ${label}.${key} must be a finite non-negative number.`);
+    if (typeof field !== "number" && field !== null && typeof field !== "string") throw new Error(`Public summary ${label}.${key} has an unexpected type.`);
+  }
+}
+
 function assertCellsAndBuckets(summary: PublicReviewsSummary): void {
   for (const cell of summary.callerReviewerMatrix) {
     assertExactKeys(cell, CELL_KEYS, "callerReviewerMatrix[]");
+    assertNumbers(cell, "callerReviewerMatrix[]");
     assertEnum(cell.requestedBy, CALLERS, "callerReviewerMatrix requestedBy");
     assertEnum(cell.reviewer, REVIEWERS, "callerReviewerMatrix reviewer");
   }
   const buckets = summary.byDiffSize.map(item => {
     assertExactKeys(item, DIFF_KEYS, "byDiffSize[]");
+    assertNumbers(item, "byDiffSize[]");
     return item.bucket;
   });
   if (buckets.join(",") !== DIFF_BUCKETS.join(",")) throw new Error("Public summary byDiffSize must list every bucket in order.");
@@ -388,10 +399,13 @@ function assertV2Sections(summary: PublicReviewsSummary, allowedRepos: ReadonlyS
   for (const group of summary.groups) assertUsage(group.usage, "groups[].usage");
   assertCellsAndBuckets(summary);
   assertExactKeys(summary.retryStats, RETRY_KEYS, "retryStats");
+  assertNumbers(summary.retryStats, "retryStats");
   assertExactKeys(summary.turnaround, TURNAROUND_KEYS, "turnaround");
+  assertNumbers(summary.turnaround, "turnaround");
   const listed = new Set(summary.repositories);
   for (const row of summary.byRepository) {
     assertExactKeys(row, REPO_KEYS, "byRepository[]");
+    assertNumbers(row, "byRepository[]");
     if (!listed.has(row.repo) || !allowedRepos.has(row.repo)) throw new Error(`Unlisted repository '${row.repo}' in public summary byRepository.`);
   }
   for (const row of summary.runRows) assertRunRow(row, summary.repositories.length);

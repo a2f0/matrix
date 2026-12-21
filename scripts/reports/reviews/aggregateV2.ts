@@ -67,7 +67,7 @@ function countRun(counts: Counts, run: PairedReviewRun): void {
 export function sumUsage(runs: readonly PairedReviewRun[]): PublicUsageTotals {
   const total = { runsWithUsage: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
   for (const run of runs) {
-    const usage: RunUsage | null = run.finishedAt === null ? null : run.usage;
+    const usage: RunUsage | null = run.usage;
     if (!usage) continue;
     total.runsWithUsage += 1;
     total.inputTokens += usage.inputTokens;
@@ -233,7 +233,15 @@ function computeByRepository(runs: readonly PairedReviewRun[], prs: readonly Mat
 
 function computeRunRows(runs: readonly PairedReviewRun[], repositories: readonly string[]): PublicRunRow[] {
   const repoIndex = new Map(repositories.map((repo, index) => [repo, index]));
-  return runs
+  // Order by date, reviewer, then start time and id so output is stable across ledger merges.
+  return [...runs]
+    .sort(
+      (a, b) =>
+        a.startedAt.slice(0, 10).localeCompare(b.startedAt.slice(0, 10)) ||
+        a.reviewer.localeCompare(b.reviewer) ||
+        a.startedAt.localeCompare(b.startedAt) ||
+        a.id.localeCompare(b.id),
+    )
     .map(
       (run): PublicRunRow => [
         new Date(Date.parse(run.startedAt)).toISOString().slice(0, 10),
@@ -246,8 +254,7 @@ function computeRunRows(runs: readonly PairedReviewRun[], repositories: readonly
         run.requestedBy,
         diffBucket(run.diffBytes),
       ],
-    )
-    .sort((a, b) => a[0].localeCompare(b[0]) || a[2].localeCompare(b[2]));
+    );
 }
 
 /** Build the schemaVersion 2 sections from allowlisted runs and matched PR details. */

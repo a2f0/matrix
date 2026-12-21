@@ -224,4 +224,15 @@ test("assertPublicSummarySafe rejects malformed v2 sections", () => {
   expect(() => assertPublicSummarySafe(extraUsage, allowed)).toThrow(/Forbidden field/);
   const missingBucket = { ...summary, byDiffSize: summary.byDiffSize.slice(1) };
   expect(() => assertPublicSummarySafe(missingBucket, allowed)).toThrow(/every bucket/);
+  const nanTurnaround = { ...summary, turnaround: { ...summary.turnaround, p50FirstReviewToCleanMs: Number.NaN } };
+  expect(() => assertPublicSummarySafe(nanTurnaround, allowed)).toThrow(/finite non-negative/);
+});
+
+test("maps unrecognized callers to unknown and drops malformed usage counts", () => {
+  const summary = build([
+    { id: "a", at: "2026-12-18T10:00:00.000Z", durationMs: 1000, requestedBy: "evil", usage: { inputTokens: -5, outputTokens: 1.5, cacheReadTokens: 7 } },
+  ]);
+  expect(summary.callerReviewerMatrix.map(c => c.requestedBy)).toEqual(["unknown"]);
+  expect(summary.runRows[0]![7]).toBe("unknown");
+  expect(summary.totals.usage).toEqual({ runsWithUsage: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 7, cacheCreationTokens: 0 });
 });
