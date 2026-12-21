@@ -295,6 +295,26 @@ export async function pullReviewsFromR2(target: R2PullTarget, baseCacheDir: stri
   return { cacheDir, remoteKeys: remoteKeys.length, cached, downloaded, errors };
 }
 
+/** Read and write whole JSON objects in a private R2 mirror. */
+export interface RemoteStore {
+  read(key: string): Promise<string | null>;
+  write(key: string, text: string): Promise<void>;
+}
+
+/** Build a `RemoteStore` backed by an `R2PullTarget`. */
+export function createR2ObjectStore(target: R2PullTarget): RemoteStore {
+  const client = makeClient(target);
+  return {
+    async read(key) {
+      const file = client.file(key);
+      return (await file.exists()) ? await file.text() : null;
+    },
+    async write(key, text) {
+      await client.write(key, text, { type: "application/json" });
+    },
+  };
+}
+
 /** Upload the public `summary.json` mirror into private R2 (`<prefix>/v1/summary.json`). */
 export async function mirrorSummaryToR2(target: R2PullTarget, summaryJson: string): Promise<string> {
   const client = makeClient(target);

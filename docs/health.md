@@ -160,29 +160,73 @@ output is removed. Never schedule `--deps` or
 that command and prints its report, scheduled with catch-up off so a missed
 night does not clean during the working day.
 
-Agent-review telemetry publishes on a nightly schedule too, as a Hermes
-`--no-agent` cron job running `~/.hermes/scripts/tearleads-reviews-metrics.sh`
-against two dedicated standing clones (`~/github/matrix-hermes` and
-`~/github/tearleads-hermes`, with `.secrets`
-[linked](secrets.md#linking-a-clone)) that stay clean on `main`, with each
-clone's pinned Bun from `.mise.toml` first on `PATH`:
+Tearleads metrics publish on a nightly schedule (`0 1 * * *`) as a Hermes
+`--no-agent` (`no_agent: true`) cron job running
+`~/.hermes/scripts/tearleads-metrics-nightly.sh` against two dedicated standing
+clones (`~/github/matrix-hermes` and `~/github/tearleads-hermes`, with
+`.secrets` [linked](secrets.md#linking-a-clone)) that stay clean on `main`:
 
-1. **Before deploy (any failure aborts before deployment so stale data is never
-   republished):** refuse dirty trees or non-`main` branches, fast-forward both
-   clones and run `bun install --frozen-lockfile` in each, upload pending local
-   review events with `bun run agent-tool reviews sync --json`, and refresh
+1. **Preflight (any failure aborts before deployment so stale data is never
+   republished):** refuse dirty trees or non-`main` branches in both
+   `~/github/matrix-hermes` and `~/github/tearleads-hermes`, put each clone's
+   pinned Bun from `.mise.toml` first on `PATH` (never running `mise trust`),
+   fast-forward both clones with `git pull --ff-only`, and run
+   `bun install --frozen-lockfile` in each.
+2. **Reviews telemetry (v2):** upload pending local review events with
+   `bun run agent-tool reviews sync --json`, then refresh
    `../matrix-artifacts/reviews/summary.json` with
    `bun run reviews:report --r2-env-file` pointing at
    `../matrix-secrets/tearleads/prod/reviews-reader.env`.
-2. **Deploy:** from `~/github/tearleads-hermes`, run
-   `./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, which
-   validates the summary schema and freshness and builds `packages/metrics` from
-   clean `main`.
-3. **After deploy (failures report for follow-up inspection or redeployment):**
-   check reachability and metadata with
-   `agent-tool seo probe --page metrics.tearleads.com /` and verify that the
-   live HTML contains `id="section-reviews"` and the newly generated UTC
-   timestamp from `reviews:report`.
+3. **CI timings and delivery feeds:** refresh
+   `../matrix-artifacts/tearleads/ci-timings.json` with
+   `bun run ci:report --mirror-r2 --r2-env-file` (writer credentials) and
+   refresh `../matrix-artifacts/tearleads/delivery.json` with
+   `bun run delivery:report`.
+4. **Nightly fixed-hardware M2 Pro probes (soft-fail isolated):** run
+   `bun run tearleads:probes --repo-dir ~/github/tearleads-hermes --mirror-r2 --r2-env-file`
+   (writer credentials). The collector is gated on `a2f0/tearleads` `main`
+   advancing (touching `generatedAt` without re-running when `HEAD` is
+   unchanged and all probes succeeded) and enforces a per-probe timeout
+   (`--timeout-ms`). Isolate failures in this step as a soft warning so a
+   transient browser, Playwright, or network hiccup never blocks publishing
+   fresh Reviews, CI timings, and Delivery data.
+5. **Deploy and post-deploy verification:** from `~/github/tearleads-hermes`,
+   run `./scripts/deploy/deployProductionMetrics.sh --skip-terraform`, which
+   validates external feed schemas and freshness and builds `packages/metrics`
+   from clean `main`. After deploy, run
+   `agent-tool seo probe --page metrics.tearleads.com /`, and verify the live
+   site in a bounded retry loop (6 attempts, 5 seconds apart,
+   `Cache-Control: no-cache`) covering rendered section IDs
+   (`id="section-reviews"`, `id="section-ci"`, and `id="nightly-probes"` when
+   probes are present), the freshly generated UTC timestamp,
+   `/data/index.json`, and `/badges/*.svg` (`endpoints.svg`, `tla-models.svg`,
+   `lean-theorems.svg`, `engine-wasm.svg`, `ci-p50.svg`, `review-runs.svg`).
 
-Because this writes outside Git and publishes directly from clean `main`, it
-needs no agent session or pull request.
+Because the nightly job writes outside Git and publishes directly from clean
+`main`, it needs no agent session or pull request.
+
+A separate weekly Sunday (`0 4 * * 0`) Hermes cron job keeps Tearleads'
+committed Git-history baseline datasets current without nightly commit churn.
+It runs an agent session in `checkouts/tearleads` that refreshes
+`packages/metrics/data/codebaseLines.json`, `apiSurface.json`,
+`formalVerification.json`, and `codeHealth.json` via Tearleads'
+`metrics:lines`, `metrics:api`, `metrics:formal`, and `metrics:health` package
+scripts, validates the repository, and ships a reviewed pull request through
+`ship-pr`.
+
+**Metrics recovery procedures:**
+
+- **Stale feed refresh:** rerun the stale generator (`bun run reviews:report`,
+  `bun run ci:report`, `bun run delivery:report`, or `bun run tearleads:probes`)
+  before retrying `./scripts/deploy/deployProductionMetrics.sh --skip-terraform`.
+- **Temporary feed bypass:** pass `--without-reviews`, `--without-ci`,
+  `--without-delivery`, or `--without-nightly-probes` to
+  `./scripts/deploy/deployProductionMetrics.sh` during a manual deploy rather
+  than weakening freshness or schema checks.
+- **Probe soft-fail triage:** inspect the nightly log and the latest run's
+  `status` and per-probe statuses in `nightly-probes.json`, then reproduce or
+  re-record the failing subset on the M2 Pro host with
+  `bun run tearleads:probes --repo-dir ~/github/tearleads-hermes --force --probes <csv> --mirror-r2 --r2-env-file <writer-env>`.
+- **R2 restore:** recover missing local caches, CI run stores, or probe history
+  from private R2 as documented in
+  [private R2 mirror and recovery](artifacts.md#private-r2-mirror-and-recovery).

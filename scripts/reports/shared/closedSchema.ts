@@ -14,6 +14,7 @@ export const int: Spec = { type: "integer" };
 export const nullableInt: Spec = { type: "integer", nullable: true };
 export const num: Spec = { type: "number" };
 export const nullableNum: Spec = { type: "number", nullable: true };
+export const nullableBool: Spec = { type: "boolean", nullable: true };
 export const obj = (keys: Record<string, Spec>): Spec => ({ type: "object", keys });
 export const nullableObj = (keys: Record<string, Spec>): Spec => ({ type: "object", keys, nullable: true });
 export const arr = (items: Spec): Spec => ({ type: "array", items });

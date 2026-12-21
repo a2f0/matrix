@@ -28,6 +28,7 @@
     "reviews:report": "bun scripts/reports/reviewsReport.ts",
     "ci:report": "bun scripts/reports/ciReport.ts",
     "delivery:report": "bun scripts/reports/deliveryReport.ts",
+    "tearleads:probes": "bun scripts/reports/tearleadsProbes.ts",
     "deslop": "bun src/index.ts deslop",
     "state-machines": "bun src/index.ts state-machines",
     "secrets:backup": "bash scripts/secrets/backupSecrets.sh",

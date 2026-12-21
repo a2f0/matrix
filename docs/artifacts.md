@@ -31,14 +31,66 @@ matrix-artifacts/
   tearleads/         The tearleads namespace also holds its metrics feeds
     ci-timings.json  CI aggregates, written atomically by `bun run ci:report`
     delivery.json    Delivery aggregates, written atomically by `bun run delivery:report`
+    nightly-probes.json  Fixed-hardware probe history, written atomically by `bun run tearleads:probes` (Tearleads' `metrics:nightly-probes` collector)
 ```
 
 It is not a Git repository and holds no secrets. Everything in it is
 regenerable by capturing again (or rerunning `bun run reviews:report` for
 `reviews/summary.json`), so it needs no backup. The metrics feeds regenerate
-the same way; `ci-timings.json` is built from a private run store outside this
-folder (`~/.local/state/matrix/ci-timings`, mirrored to R2 with `--mirror-r2`),
-which keeps CI history GitHub has already deleted.
+the same way: `ci-timings.json` is built from a private run store outside this
+folder (`~/.local/state/matrix/ci-timings`, mirrored to R2 with `--mirror-r2`)
+that keeps CI history GitHub has already deleted, and `nightly-probes.json` is
+an append-only fixed-hardware history mirrored to private R2 at
+`<prefix>/nightly-probes/v1/a2f0/tearleads/nightly-probes.json` via
+`bun run tearleads:probes --mirror-r2`.
+
+## Private R2 mirror and recovery
+
+Three external metrics feeds mirror state into the private reviews R2 bucket
+under `<prefix>/` (default `reviews`, configured via `AGENT_TOOL_REVIEWS_R2_*`,
+`--r2-env-file`, or `telemetry.json`; writer credentials are required for
+`--mirror-r2`):
+
+```text
+<prefix>/
+  v1/
+    events/<YYYY-MM-DD>/<event>.json  Immutable review ledger events (v1)
+    summary.json                      Public reviews summary (`bun run reviews:report --mirror-r2`)
+  ci-timings/v1/a2f0/tearleads/
+    <workflow>.json                   Private per-workflow CI run stores
+    ci-timings.json                   Public CI aggregates (`bun run ci:report --mirror-r2`)
+  nightly-probes/v1/a2f0/tearleads/
+    nightly-probes.json               Append-only fixed-hardware probe history (`bun run tearleads:probes --mirror-r2`)
+```
+
+`delivery.json` has no R2 mirror because `bun run delivery:report` rebuilds it
+directly from GitHub pull-request history and the profile checkout's
+`traffic/views.json`.
+
+To restore or regenerate any feed locally:
+
+- **Reviews:** run
+  `bun run reviews:report --r2-env-file ../matrix-secrets/tearleads/prod/reviews-reader.env`
+  to pull all cached events from R2 and rebuild `reviews/summary.json`.
+- **CI timings:** run
+  `bun run ci:report --mirror-r2 --r2-env-file <writer-env>` to seed
+  `~/.local/state/matrix/ci-timings` from R2 before reading recent GitHub runs
+  and rewriting `tearleads/ci-timings.json`.
+- **Delivery:** run `bun run delivery:report` to rebuild
+  `tearleads/delivery.json`.
+- **Nightly probes:** run
+  `bun run tearleads:probes --mirror-only --mirror-r2 --r2-env-file <writer-env>`
+  to restore `tearleads/nightly-probes.json` from R2 (or merge remote and local
+  runs without re-running probes), or run
+  `bun run tearleads:probes --repo-dir <tearleads-clone> --force --mirror-r2 --r2-env-file <writer-env>`
+  on the same fixed hardware to append a fresh run. Hardware mismatches fail
+  closed so runs from another host never mix into the same history.
+
+When a manual Tearleads metrics deployment cannot wait for a stale or broken
+external feed, bypass only that feed with `--without-reviews`, `--without-ci`,
+`--without-delivery`, or `--without-nightly-probes` on Tearleads'
+`./scripts/deploy/deployProductionMetrics.sh` instead of loosening schema or
+freshness checks.
 
 ## Commands
 
