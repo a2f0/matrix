@@ -28,11 +28,17 @@ matrix-artifacts/
     superseded/      Clones' older captures moved aside by link --supersede
   reviews/           Pre-aggregated public review summary (not a repo namespace)
     summary.json     Written atomically by `bun run reviews:report`
+  tearleads/         The tearleads namespace also holds its metrics feeds
+    ci-timings.json  CI aggregates, written atomically by `bun run ci:report`
+    delivery.json    Delivery aggregates, written atomically by `bun run delivery:report`
 ```
 
 It is not a Git repository and holds no secrets. Everything in it is
 regenerable by capturing again (or rerunning `bun run reviews:report` for
-`reviews/summary.json`), so it needs no backup.
+`reviews/summary.json`), so it needs no backup. The metrics feeds regenerate
+the same way; `ci-timings.json` is built from a private run store outside this
+folder (`~/.local/state/matrix/ci-timings`, mirrored to R2 with `--mirror-r2`),
+which keeps CI history GitHub has already deleted.
 
 ## Commands
 

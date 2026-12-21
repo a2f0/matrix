@@ -1,0 +1,178 @@
+import { existsSync, readFileSync } from "node:fs";
+
+/**
+ * The private, merged run history behind the public CI summary. GitHub keeps
+ * Actions runs for about 90 days, so each run of `ci:report` merges
+ * `agent-tool ci timings --json` exports into this store, keyed by run id and
+ * attempt, and the summary is built from the store rather than from one
+ * export. It holds no branch names, actors, or commits, only what the
+ * aggregates need.
+ */
+interface TurboCounts {
+  readonly hit: number;
+  readonly miss: number;
+  readonly bypass: number;
+}
+
+interface StoredJob {
+  readonly name: string;
+  readonly lane: string;
+  readonly conclusion: string | null;
+  readonly durationMs: number | null;
+}
+
+export interface StoredRun {
+  readonly id: number;
+  readonly attempt: number;
+  readonly event: string;
+  readonly conclusion: string | null;
+  readonly createdAt: string;
+  readonly wallMs: number | null;
+  readonly startLagMs: number | null;
+  readonly lastToFinish: string | null;
+  readonly turbo: TurboCounts | null;
+  readonly jobs: readonly StoredJob[];
+}
+
+export interface RunStore {
+  readonly schemaVersion: 1;
+  readonly repo: string;
+  readonly workflow: string;
+  readonly runs: readonly StoredRun[];
+}
+
+/** The fields of one `agent-tool ci timings --json` export (schemaVersion 1) that the store keeps. */
+export interface TimingsExport {
+  readonly repo: string;
+  readonly workflow: string;
+  readonly complete: boolean;
+  readonly runs: readonly StoredRun[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const nullableString = (value: unknown): string | null => (typeof value === "string" ? value : null);
+const nullableCount = (value: unknown): number | null => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null);
+
+function parseTurbo(value: unknown): TurboCounts | null {
+  if (!isRecord(value)) return null;
+  const [hit, miss, bypass] = [nullableCount(value.hit), nullableCount(value.miss), nullableCount(value.bypass)];
+  return hit === null || miss === null || bypass === null ? null : { hit, miss, bypass };
+}
+
+function parseJob(value: unknown): StoredJob {
+  if (!isRecord(value) || typeof value.name !== "string") throw new Error("a job without a name");
+  return {
+    name: value.name,
+    lane: typeof value.lane === "string" ? value.lane : value.name,
+    conclusion: nullableString(value.conclusion),
+    durationMs: nullableCount(value.durationMs),
+  };
+}
+
+function requireRunIdentity(value: Record<string, unknown>): void {
+  if (!Number.isSafeInteger(value.id) || !Number.isSafeInteger(value.attempt) || (value.attempt as number) < 1) {
+    throw new Error("a run without a numeric id and attempt");
+  }
+  if (typeof value.createdAt !== "string" || Number.isNaN(Date.parse(value.createdAt))) throw new Error(`run ${value.id} has no createdAt`);
+}
+
+function parseRun(value: unknown): StoredRun {
+  if (!isRecord(value)) throw new Error("a run that is not an object");
+  requireRunIdentity(value);
+  return {
+    id: value.id as number,
+    attempt: value.attempt as number,
+    event: typeof value.event === "string" ? value.event : "unknown",
+    conclusion: nullableString(value.conclusion),
+    createdAt: value.createdAt as string,
+    wallMs: nullableCount(value.wallMs),
+    startLagMs: nullableCount(value.startLagMs),
+    lastToFinish: nullableString(value.lastToFinish),
+    turbo: parseTurbo(value.turbo),
+    jobs: Array.isArray(value.jobs) ? value.jobs.map(parseJob) : [],
+  };
+}
+
+/** Read an `agent-tool ci timings --json` export, refusing any other schema or repository. */
+export function parseTimingsExport(text: string, expectedRepo: string, source: string): TimingsExport {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${source} is not JSON.`);
+  }
+  if (!isRecord(value) || value.schemaVersion !== 1) throw new Error(`${source} is not an agent-tool ci timings export (schemaVersion 1).`);
+  if (value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
+  if (typeof value.workflow !== "string" || !Array.isArray(value.runs)) throw new Error(`${source} has no workflow or runs.`);
+  try {
+    return { repo: expectedRepo, workflow: value.workflow, complete: value.complete === true, runs: value.runs.map(parseRun) };
+  } catch (error) {
+    throw new Error(`${source} has ${error instanceof Error ? error.message : String(error)}.`);
+  }
+}
+
+const runKey = (run: StoredRun): string => `${run.id}:${run.attempt}`;
+
+/**
+ * Merge newly exported runs into stored ones by run id and attempt. A newer
+ * export of the same attempt replaces the stored one (a run may have been
+ * listed while incomplete), except that Turbo counts a later export lacks
+ * are kept, since only `--turbo-cache` exports carry them.
+ */
+export function mergeRuns(stored: readonly StoredRun[], incoming: readonly StoredRun[]): StoredRun[] {
+  const merged = new Map(stored.map(run => [runKey(run), run]));
+  for (const run of incoming) {
+    const previous = merged.get(runKey(run));
+    merged.set(runKey(run), run.turbo === null && previous?.turbo ? { ...run, turbo: previous.turbo } : run);
+  }
+  return [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id || b.attempt - a.attempt);
+}
+
+/** Each run's latest attempt the store has seen. */
+export function latestAttempts(runs: readonly StoredRun[]): StoredRun[] {
+  const latest = new Map<number, StoredRun>();
+  for (const run of runs) {
+    const previous = latest.get(run.id);
+    if (!previous || run.attempt > previous.attempt) latest.set(run.id, run);
+  }
+  return [...latest.values()];
+}
+
+/** Parse a stored history; a store from another repository or workflow is refused rather than mixed in. */
+export function parseRunStore(text: string, repo: string, workflow: string, source: string): RunStore {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${source} is not JSON.`);
+  }
+  if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.runs)) throw new Error(`${source} is not a ci:report run store.`);
+  if (value.repo !== repo || value.workflow !== workflow)
+    throw new Error(`${source} holds ${String(value.repo)} ${String(value.workflow)}, not ${repo} ${workflow}.`);
+  return { schemaVersion: 1, repo, workflow, runs: value.runs.map(parseRun) };
+}
+
+export function readRunStore(file: string, repo: string, workflow: string): RunStore {
+  if (!existsSync(file)) return { schemaVersion: 1, repo, workflow, runs: [] };
+  return parseRunStore(readFileSync(file, "utf8"), repo, workflow, file);
+}
+
+export function serializeRunStore(store: RunStore): string {
+  return `${JSON.stringify(store)}\n`;
+}
+
+/**
+ * The first UTC day the next export must read: the retention window on a
+ * first run, otherwise a week before the newest stored run, so re-runs of
+ * recent runs and runs that were still in progress are read again.
+ */
+export function nextSince(runs: readonly StoredRun[], now: Date, retentionDays: number, lookbackDays: number): string {
+  const floor = new Date(now.getTime() - retentionDays * 86_400_000);
+  if (runs.length === 0) return floor.toISOString().slice(0, 10);
+  const newest = Math.max(...runs.map(run => Date.parse(run.createdAt)));
+  const since = new Date(Math.max(floor.getTime(), newest - lookbackDays * 86_400_000));
+  return since.toISOString().slice(0, 10);
+}
