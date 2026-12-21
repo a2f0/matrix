@@ -142,10 +142,14 @@ function parseMiseTools(repoDir: string): Array<[string, string]> {
   return out;
 }
 
-function findBunExecutable(bunDirs: readonly string[]): string {
+function findBunExecutable(bunDirs: readonly string[], pinnedBun: string | null, repoDir: string, installs: string): string {
   for (const dir of bunDirs) {
     const candidate = path.join(dir, "bun");
     if (existsSync(candidate)) return candidate;
+  }
+  if (pinnedBun) {
+    const expected = path.join(installs, "bun", pinnedBun, "bin", "bun");
+    throw new Error(`Pinned bun ${pinnedBun} from ${path.join(repoDir, ".mise.toml")} is not installed at '${expected}'.`);
   }
   return "bun";
 }
@@ -158,19 +162,25 @@ export function resolveMiseToolEnv(repoDir: string, baseEnv: NodeJS.ProcessEnv =
   const installs = miseInstallsDir(baseEnv);
   const bunDirs: string[] = [];
   const otherDirs: string[] = [];
+  let pinnedBun: string | null = null;
 
   for (const [name, version] of parseMiseTools(repoDir)) {
     const dirs = toolBinDirs(path.join(installs, miseToolSlug(name), version));
-    (name === "bun" ? bunDirs : otherDirs).push(...dirs);
+    if (name === "bun") {
+      pinnedBun = version;
+      bunDirs.push(...dirs);
+    } else {
+      otherDirs.push(...dirs);
+    }
   }
 
   const existingPath = (baseEnv.PATH ?? "").split(path.delimiter).filter(Boolean);
   const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: [...new Set([...bunDirs, ...otherDirs, ...existingPath])].join(path.delimiter) };
   for (const key of GIT_ENV_VARS) delete env[key];
-  return { bunBin: findBunExecutable(bunDirs), env };
+  return { bunBin: findBunExecutable(bunDirs, pinnedBun, repoDir, installs), env };
 }
 
-function parseCollectorReceipt(stdout: string): CollectorResult {
+export function parseCollectorReceipt(stdout: string): CollectorResult {
   const lines = stdout.trim().split(/\r?\n/).reverse();
   for (const rawLine of [...lines, stdout.trim()]) {
     const line = rawLine.trim();
@@ -187,9 +197,9 @@ function parseCollectorReceipt(stdout: string): CollectorResult {
   throw new Error("Tearleads metrics:nightly-probes did not emit a JSON receipt with a boolean 'skipped' field.");
 }
 
-function runTearleadsCollector(request: CollectorRequest): CollectorResult {
+export function runTearleadsCollector(request: CollectorRequest, baseEnv: NodeJS.ProcessEnv = process.env): CollectorResult {
   if (!existsSync(request.repoDir)) throw new Error(`Tearleads checkout not found: '${request.repoDir}'.`);
-  const { bunBin, env } = resolveMiseToolEnv(request.repoDir);
+  const { bunBin, env } = resolveMiseToolEnv(request.repoDir, baseEnv);
   const args = ["run", "--silent", "metrics:nightly-probes", "--out", request.outPath, "--json"];
   if (request.force) args.push("--force");
   if (request.probes?.length) args.push("--probes", request.probes.join(","));
@@ -248,6 +258,25 @@ function assertValidOptions(options: ProbesReportOptions): void {
   }
 }
 
+async function uploadMergedRemote(
+  options: ProbesReportOptions,
+  localHistory: NightlyProbesHistory,
+): Promise<{ history: NightlyProbesHistory; mirroredR2Key: string | null }> {
+  if (!options.remote) return { history: localHistory, mirroredR2Key: null };
+  const key = probesRemoteKey(options.remote.prefix);
+  let history = localHistory;
+  if (!options.mirrorOnly) {
+    const latestRemote = await options.remote.store.read(key);
+    if (latestRemote !== null) {
+      history = mergeNightlyProbesHistories(parseHistoryJson(latestRemote, `R2 ${key}`), history);
+      const mergedText = serializeHistory(history);
+      if (mergedText !== serializeHistory(localHistory)) writeFileAtomic(options.outPath, mergedText);
+    }
+  }
+  await options.remote.store.write(key, serializeHistory(history));
+  return { history, mirroredR2Key: key };
+}
+
 /** Pull optional R2 history, optionally run Tearleads' probes collector, validate, and mirror to R2. */
 export async function runProbesReport(options: ProbesReportOptions): Promise<ProbesReportReceipt> {
   assertValidOptions(options);
@@ -267,13 +296,7 @@ export async function runProbesReport(options: ProbesReportOptions): Promise<Pro
   }
 
   if (!existsSync(options.outPath)) throw new Error(`Nightly probes history not found: '${options.outPath}'.`);
-  const history = readLocalHistory(options.outPath);
-
-  let mirroredR2Key: string | null = null;
-  if (options.remote) {
-    mirroredR2Key = probesRemoteKey(options.remote.prefix);
-    await options.remote.store.write(mirroredR2Key, serializeHistory(history));
-  }
+  const { history, mirroredR2Key } = await uploadMergedRemote(options, readLocalHistory(options.outPath));
 
   const latest = history.runs.at(-1) ?? null;
   return {

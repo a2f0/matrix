@@ -207,8 +207,10 @@ Because the nightly job writes outside Git and publishes directly from clean
 
 A separate weekly Sunday (`0 4 * * 0`) Hermes cron job keeps Tearleads'
 committed Git-history baseline datasets current without nightly commit churn.
-It runs an agent session in `checkouts/tearleads` that refreshes
-`packages/metrics/data/codebaseLines.json`, `apiSurface.json`,
+It runs an agent session against Tearleads (using an ephemeral worktree or
+dedicated clone, or resetting `checkouts/tearleads` cleanly back to `main` via
+`reset` after shipping so `bun run status` stays `ready` for sweeps) that
+refreshes `packages/metrics/data/codebaseLines.json`, `apiSurface.json`,
 `formalVerification.json`, and `codeHealth.json` via Tearleads'
 `metrics:lines`, `metrics:api`, `metrics:formal`, and `metrics:health` package
 scripts, validates the repository, and ships a reviewed pull request through
@@ -224,7 +226,8 @@ scripts, validates the repository, and ships a reviewed pull request through
   `./scripts/deploy/deployProductionMetrics.sh` during a manual deploy rather
   than weakening freshness or schema checks.
 - **Probe soft-fail triage:** inspect the nightly log and the latest run's
-  `status` and per-probe statuses in `nightly-probes.json`, then reproduce or
+  `status` and per-probe statuses in `nightly-probes.json`, then (outside the
+  `0 1 * * *` nightly window so only one R2 writer runs at a time) reproduce or
   re-record the failing subset on the M2 Pro host with
   `bun run tearleads:probes --repo-dir ~/github/tearleads-hermes --force --probes <csv> --mirror-r2 --r2-env-file <writer-env>`.
 - **R2 restore:** recover missing local caches, CI run stores, or probe history

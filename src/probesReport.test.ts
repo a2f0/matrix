@@ -1,15 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { mergeNightlyProbesHistories } from "../scripts/reports/probes/merge";
 import {
   type CollectorRequest,
   defaultNightlyProbesPath,
+  parseCollectorReceipt,
   probesRemoteKey,
   type RemoteStore,
   resolveMiseToolEnv,
   run as runCli,
   runProbesReport,
+  runTearleadsCollector,
 } from "../scripts/reports/probes/report";
 import { assertNightlyProbesHistory, type NightlyProbeRun, type NightlyProbesHistory } from "../scripts/reports/probes/schema";
 import { tempDir } from "./testFixtures";
@@ -338,6 +340,26 @@ test("merges disjoint and overlapping runs, prefers higher completeness then loc
   const mergedHigherRemote = mergeNightlyProbesHistories(makeHistory([run2LocalOk]), makeHistory([run2RemotePartial]));
   expect(mergedHigherRemote.runs[0]!.status).toBe("ok");
 
+  // Equal partial status prefers the side with more `ok` probes.
+  const partialOneOk = makeRun({
+    date: "2026-12-20",
+    recordedAt: "2026-12-20T01:00:00.000Z",
+    revision: REV_B,
+    status: "partial",
+    engineWorker: { ...makeRun().engineWorker, status: "failed" },
+    liveSites: { ...makeRun().liveSites, status: "failed" },
+    inventory: { ...makeRun().inventory, status: "failed" },
+    canaries: { ...makeRun().canaries, status: "failed" },
+  });
+  const partialFourOk = makeRun({
+    date: "2026-12-20",
+    recordedAt: "2026-12-20T01:00:00.000Z",
+    revision: REV_B,
+    status: "partial",
+    canaries: { ...makeRun().canaries, status: "failed" },
+  });
+  expect(mergeNightlyProbesHistories(makeHistory([partialFourOk]), makeHistory([partialOneOk])).runs[0]!.inventory.status).toBe("ok");
+
   // Equal completeness prefers local copy.
   const remoteTagged = makeRun({
     date: "2026-12-20",
@@ -476,6 +498,29 @@ test("pulls remote R2 before invoking collector, forwards flags, validates outpu
   });
   expect((JSON.parse(remote.objects.get(key)!) as NightlyProbesHistory).runs).toHaveLength(2);
 
+  // Re-merges concurrent remote updates before uploading so an overlapping writer's run is preserved.
+  const run3 = makeRun({ date: "2026-12-22", recordedAt: "2026-12-22T01:00:00.000Z", revision: REV_C });
+  const run4 = makeRun({ date: "2026-12-23", recordedAt: "2026-12-23T01:00:00.000Z", revision: REV_A });
+  const concurrent = await runProbesReport({
+    outPath,
+    repoDir: dir,
+    remote: { store: remote, prefix: "reviews" },
+    runCollector: req => {
+      const existing = JSON.parse(readFileSync(req.outPath, "utf8")) as NightlyProbesHistory;
+      // Another writer publishes run3 to R2 while this collector runs and appends run4 locally.
+      remote.objects.set(key, `${JSON.stringify(makeHistory([...existing.runs, run3], { generatedAt: "2026-12-22T01:05:00.000Z" }), null, 2)}\n`);
+      writeFileSync(req.outPath, `${JSON.stringify(makeHistory([...existing.runs, run4], { generatedAt: "2026-12-23T01:05:00.000Z" }), null, 2)}\n`, "utf8");
+      return { skipped: false };
+    },
+  });
+  expect(concurrent.runCount).toBe(4);
+  expect((JSON.parse(remote.objects.get(key)!) as NightlyProbesHistory).runs.map(r => r.date)).toEqual([
+    "2026-12-20",
+    "2026-12-21",
+    "2026-12-22",
+    "2026-12-23",
+  ]);
+
   // Refuses to upload when collector produces an invalid payload.
   const badPath = path.join(dir, "bad.json");
   const badRemote = memoryRemote();
@@ -516,10 +561,66 @@ test("resolves pinned .mise.toml tools onto PATH with Bun first without invoking
   expect(resolved.env.PATH?.split(path.delimiter).slice(0, 3)).toEqual([bunBinDir, rustDir, binaryenBinDir]);
   expect(resolved.env.GIT_DIR).toBeUndefined();
 
+  // Fails closed when .mise.toml pins a Bun version that is not installed.
+  const missingBunRepo = path.join(dir, "missing-bun");
+  mkdirSync(missingBunRepo, { recursive: true });
+  writeFileSync(path.join(missingBunRepo, ".mise.toml"), `[tools]\nbun = "9.9.9"\n`, "utf8");
+  expect(() => resolveMiseToolEnv(missingBunRepo, { MISE_DATA_DIR: miseData, PATH: "/usr/bin" })).toThrow("Pinned bun 9.9.9");
+
   // Falls back cleanly when no .mise.toml exists.
   const fallback = resolveMiseToolEnv(path.join(dir, "missing"), { PATH: "/usr/bin" });
   expect(fallback.bunBin).toBe("bun");
   expect(fallback.env.PATH).toBe("/usr/bin");
+});
+
+test("parses collector receipts and exercises runTearleadsCollector subprocess contract", () => {
+  expect(parseCollectorReceipt('banner line\n{"skipped":true,"reason":"revision-unchanged"}\n')).toEqual({ skipped: true });
+  expect(parseCollectorReceipt('{\n  "skipped": false,\n  "status": "ok"\n}\n')).toEqual({ skipped: false });
+  expect(() => parseCollectorReceipt("not json at all")).toThrow("JSON receipt");
+  expect(() => parseCollectorReceipt('{"skipped":"yes"}')).toThrow("JSON receipt");
+
+  const dir = tempDir("probes-subproc-");
+  const repoDir = path.join(dir, "tearleads");
+  const miseData = path.join(dir, "mise-data");
+  const bunBinDir = path.join(miseData, "installs", "bun", "1.4.3", "bin");
+  const argsLog = path.join(dir, "args.txt");
+  mkdirSync(repoDir, { recursive: true });
+  mkdirSync(bunBinDir, { recursive: true });
+  writeFileSync(path.join(repoDir, ".mise.toml"), `[tools]\nbun = "1.4.3"\n`, "utf8");
+  const fakeBun = path.join(bunBinDir, "bun");
+  writeFileSync(
+    fakeBun,
+    `#!/bin/sh
+printf '%s\\n' "$@" > "${argsLog}"
+if [ "\${FAKE_FAIL:-0}" = "1" ]; then
+  exit 2
+fi
+echo '$ bun scripts/collectNightlyProbes.ts'
+echo '{"skipped":false,"status":"ok"}'
+`,
+    "utf8",
+  );
+  chmodSync(fakeBun, 0o755);
+
+  const outPath = path.join(dir, "nightly-probes.json");
+  const env = { MISE_DATA_DIR: miseData, PATH: process.env.PATH ?? "/usr/bin:/bin" };
+  const ok = runTearleadsCollector({ repoDir, outPath, force: true, probes: ["wasmSize", "canaries"], timeoutMs: 12_000 }, env);
+  expect(ok).toEqual({ skipped: false });
+  expect(readFileSync(argsLog, "utf8").trim().split("\n")).toEqual([
+    "run",
+    "--silent",
+    "metrics:nightly-probes",
+    "--out",
+    outPath,
+    "--json",
+    "--force",
+    "--probes",
+    "wasmSize,canaries",
+    "--timeout-ms",
+    "12000",
+  ]);
+  expect(() => runTearleadsCollector({ repoDir, outPath, force: false }, { ...env, FAKE_FAIL: "1" })).toThrow("exited 2");
+  expect(() => runTearleadsCollector({ repoDir: path.join(dir, "nope"), outPath, force: false }, env)).toThrow("checkout not found");
 });
 
 test("validates CLI arguments, defaults, and --mirror-only execution", async () => {

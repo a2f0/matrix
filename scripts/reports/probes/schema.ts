@@ -316,16 +316,12 @@ export function assertNightlyProbesHistory(value: unknown): asserts value is Nig
   }
   assertValidIso(history.generatedAt, "nightly-probes.generatedAt");
   let prevMs: number | null = null;
-  let prevDate: string | null = null;
   for (const [index, run] of history.runs.entries()) {
     const recordedMs = assertRun(run, index);
+    // Strict UTC instant ordering + `date === recordedAt.slice(0, 10)` also guarantees non-decreasing `date`.
     if (prevMs !== null && recordedMs <= prevMs) {
       throw new Error(`nightly-probes.runs must be strictly ascending by recordedAt (${history.runs[index - 1]!.recordedAt} -> ${run.recordedAt}).`);
     }
-    if (prevDate !== null && run.date < prevDate) {
-      throw new Error(`nightly-probes.runs dates must be non-decreasing (${prevDate} -> ${run.date}).`);
-    }
     prevMs = recordedMs;
-    prevDate = run.date;
   }
 }

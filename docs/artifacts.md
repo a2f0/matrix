@@ -84,7 +84,10 @@ To restore or regenerate any feed locally:
   runs without re-running probes), or run
   `bun run tearleads:probes --repo-dir <tearleads-clone> --force --mirror-r2 --r2-env-file <writer-env>`
   on the same fixed hardware to append a fresh run. Hardware mismatches fail
-  closed so runs from another host never mix into the same history.
+  closed so runs from another host never mix into the same history. Run one
+  writer at a time against R2 (avoid running manual `--force --mirror-r2`
+  during the nightly cron window); `tearleads:probes --mirror-r2` merges remote
+  history both before collecting and before uploading.
 
 When a manual Tearleads metrics deployment cannot wait for a stale or broken
 external feed, bypass only that feed with `--without-reviews`, `--without-ci`,
