@@ -1,3 +1,4 @@
+import { computeV2Sections, type MatchedPrDetail, sumUsage } from "./aggregateV2";
 import type { GitHubPrRecord } from "./githubPrs";
 import { matchEventsToPrs } from "./githubPrs";
 import type { PairedReviewRun, RawCarriedEvent } from "./ledger";
@@ -15,6 +16,7 @@ import {
   type ReviewerName,
   type ReviewVerdict,
 } from "./schema";
+import { isBlocking, percentile, roundUsd } from "./stats";
 
 const VERDICT_RANK: Readonly<Record<ReviewVerdict, number>> = { CLEAN: 0, SUGGESTION: 1, MINOR: 2, MAJOR: 3, BLOCKER: 4 };
 const DEFAULT_RECENT_PR_LIMIT = 100;
@@ -34,10 +36,6 @@ export interface BuildSummaryResult {
   readonly droppedCarried: number;
 }
 
-function isBlocking(verdict: ReviewVerdict): boolean {
-  return verdict === "MAJOR" || verdict === "BLOCKER";
-}
-
 function mostSevere(verdicts: readonly ReviewVerdict[]): ReviewVerdict | null {
   if (verdicts.length === 0) return null;
   let worst = verdicts[0]!;
@@ -45,16 +43,6 @@ function mostSevere(verdicts: readonly ReviewVerdict[]): ReviewVerdict | null {
     if (VERDICT_RANK[verdict] > VERDICT_RANK[worst]) worst = verdict;
   }
   return worst;
-}
-
-function percentile(sorted: readonly number[], ratio: number): number | null {
-  if (sorted.length === 0) return null;
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * ratio) - 1));
-  return sorted[idx]!;
-}
-
-function roundUsd(value: number | null): number | null {
-  return value === null ? null : Math.round(value * 100_000) / 100_000;
 }
 
 function buildCanonicalRepoMap(allowedRepos: readonly string[]): Map<string, string> {
@@ -115,10 +103,12 @@ interface MutableGroup {
   durations: number[];
   costSum: number;
   hasCost: boolean;
+  readonly members: PairedReviewRun[];
 }
 
 function accumulateGroup(group: MutableGroup, run: PairedReviewRun): void {
   group.runs += 1;
+  group.members.push(run);
   if (run.source === "live") group.liveRuns += 1;
   else group.backfillRuns += 1;
   if (run.status === "reviewed") {
@@ -151,6 +141,7 @@ function finalizeGroup(group: MutableGroup): PublicReviewGroup {
     maxDurationMs: sorted.length > 0 ? sorted.at(-1)! : null,
     durationCount: sorted.length,
     totalCostUsd: group.hasCost ? roundUsd(group.costSum) : null,
+    usage: sumUsage(group.members),
   };
 }
 
@@ -174,6 +165,7 @@ function computeGroups(runs: readonly PairedReviewRun[]): PublicReviewGroup[] {
         durations: [],
         costSum: 0,
         hasCost: false,
+        members: [],
       };
       byKey.set(key, group);
     }
@@ -284,16 +276,18 @@ function summarizeMatchedPrs(
   carried: readonly RawCarriedEvent[],
   prs: readonly GitHubPrRecord[],
   recentLimit: number,
-): { matchedPrs: number; blockingByRound: PublicRoundBucket[]; recentPrs: PublicReviewedPr[] } {
+): { matchedPrs: number; blockingByRound: PublicRoundBucket[]; recentPrs: PublicReviewedPr[]; details: MatchedPrDetail[] } {
   const { runsByPr, carriedByPr, prsByKey } = matchEventsToPrs(runs, carried, prs);
   const buckets = new Map<number, MutableRoundBucket>();
   const rows: PublicReviewedPr[] = [];
+  const details: MatchedPrDetail[] = [];
 
   for (const [key, pr] of prsByKey) {
     const prRuns = runsByPr.get(key) ?? [];
     const prCarried = carriedByPr.get(key) ?? [];
     if (prRuns.length === 0 && prCarried.length === 0) continue;
     const { rounds, finalVerdict } = recordPrRounds(prRuns, buckets);
+    details.push({ pr, runs: prRuns, rounds, finalVerdict });
     const reviewers = [...new Set(prRuns.map(run => run.reviewer))].sort() as ReviewerName[];
     const timestamps = [...prRuns.map(run => run.finishedAt ?? run.startedAt), ...prCarried.map(item => item.at)].sort();
     rows.push({
@@ -315,7 +309,7 @@ function summarizeMatchedPrs(
 
   rows.sort((a, b) => Date.parse(b.lastReviewedAt) - Date.parse(a.lastReviewedAt) || b.number - a.number);
   const blockingByRound = [...buckets.values()].sort((a, b) => a.round - b.round);
-  return { matchedPrs: rows.length, blockingByRound, recentPrs: rows.slice(0, recentLimit) };
+  return { matchedPrs: rows.length, blockingByRound, recentPrs: rows.slice(0, recentLimit), details };
 }
 
 function sumRunCosts(runs: readonly PairedReviewRun[]): number | null {
@@ -345,6 +339,7 @@ function computeTotals(runs: readonly PairedReviewRun[], carriedCount: number, m
     carried: carriedCount,
     matchedPrs,
     totalCostUsd: sumRunCosts(runs),
+    usage: sumUsage(runs),
   };
 }
 
@@ -398,6 +393,7 @@ export function buildPublicReviewsSummary(options: BuildSummaryOptions): BuildSu
     failuresByReason: computeFailuresByReason(runs),
     blockingByRound: prStats.blockingByRound,
     recentPrs: prStats.recentPrs,
+    ...computeV2Sections(runs, prStats.details, repositories),
   };
 
   assertPublicSummarySafe(summary, new Set(canonical.values()));
