@@ -1,0 +1,441 @@
+import { expect, test } from "bun:test";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { bucketStats, jobStreak, laneShares } from "../scripts/reports/ci/aggregate";
+import { CI_WORKFLOWS, defaultCiTimingsPath, type ExportRequest, generateCiReport, type RemoteStore, run as runCli } from "../scripts/reports/ci/report";
+import { assertCiTimingsSummary } from "../scripts/reports/ci/schema";
+import { latestAttempts, mergeRuns, nextSince, parseTimingsExport, pendingAfter, type StoredRun } from "../scripts/reports/ci/store";
+import { assertMatches, int, obj, str } from "../scripts/reports/shared/closedSchema";
+import { tempDir } from "./testFixtures";
+
+const REPO = "a2f0/tearleads";
+const NOW = new Date("2026-12-21T17:00:00Z");
+
+// Recorded from `agent-tool ci timings --json --workflow core.yml --since 2026-09-22`
+// against a2f0/tearleads (agent-tool 0.1.105); job ids and times kept as GitHub returned them.
+const RECORDED_CORE_RUN = {
+  id: 50598912412,
+  attempt: 1,
+  event: "workflow_dispatch",
+  conclusion: "success",
+  createdAt: "2026-12-20T07:55:29Z",
+  startedAt: "2026-12-20T07:55:29Z",
+  updatedAt: "2026-12-20T08:22:05Z",
+  wallMs: 1595000,
+  startLagMs: 100000,
+  lastToFinish: "OSS billing isolation",
+  jobs: [
+    {
+      id: 156129155024,
+      name: "OSS billing isolation",
+      lane: "OSS billing isolation",
+      conclusion: "success",
+      startedAt: "2026-12-20T07:57:09Z",
+      completedAt: "2026-12-20T08:22:04Z",
+      durationMs: 1495000,
+      queueMs: 99000,
+    },
+    {
+      id: 156129155407,
+      name: "Rust and WASM core",
+      lane: "Rust and WASM core",
+      conclusion: "success",
+      startedAt: "2026-12-20T07:58:16Z",
+      completedAt: "2026-12-20T08:20:50Z",
+      durationMs: 1354000,
+      queueMs: 166000,
+    },
+  ],
+};
+
+function exportOf(workflow: string, runs: unknown[], extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    repo: REPO,
+    workflow,
+    branch: null,
+    event: null,
+    gate: null,
+    since: "2026-09-22",
+    limit: 20000,
+    turboCache: false,
+    listed: runs.length,
+    complete: true,
+    summary: {},
+    runs,
+    ...extra,
+  });
+}
+
+function ciRun(id: number, createdAt: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    attempt: 1,
+    event: "pull_request",
+    conclusion: "success",
+    createdAt,
+    startedAt: createdAt,
+    updatedAt: createdAt,
+    wallMs: 600_000,
+    startLagMs: 5_000,
+    lastToFinish: "Build and test",
+    jobs: [{ id: id * 10, name: "Build and test", lane: "Build and test", conclusion: "success", durationMs: 500_000, queueMs: 4_000 }],
+    ...overrides,
+  };
+}
+
+function nightly(id: number, createdAt: string, kani: string, fuzz: string): Record<string, unknown> {
+  return ciRun(id, createdAt, {
+    event: "schedule",
+    conclusion: kani === "success" && fuzz === "success" ? "success" : "failure",
+    lastToFinish: "Nightly libFuzzer",
+    jobs: [
+      { id: id * 10, name: "Kani proofs", lane: "Kani proofs", conclusion: kani, durationMs: 900_000, queueMs: 3_000 },
+      { id: id * 10 + 1, name: "Nightly libFuzzer", lane: "Nightly libFuzzer", conclusion: fuzz, durationMs: 1_200_000, queueMs: 3_000 },
+    ],
+  });
+}
+
+const stored = (text: string): StoredRun[] => [...parseTimingsExport(text, REPO, "fixture").runs];
+
+test("parses a recorded export and keeps only aggregate inputs, never job ids or job timestamps", () => {
+  const parsed = parseTimingsExport(exportOf("core.yml", [RECORDED_CORE_RUN]), REPO, "fixture");
+  expect(parsed.complete).toBe(true);
+  expect(parsed.runs[0]).toEqual({
+    id: 50598912412,
+    attempt: 1,
+    event: "workflow_dispatch",
+    conclusion: "success",
+    createdAt: "2026-12-20T07:55:29Z",
+    updatedAt: "2026-12-20T08:22:05Z",
+    wallMs: 1595000,
+    startLagMs: 100000,
+    lastToFinish: "OSS billing isolation",
+    turbo: null,
+    jobs: [
+      { name: "OSS billing isolation", lane: "OSS billing isolation", conclusion: "success", durationMs: 1495000 },
+      { name: "Rust and WASM core", lane: "Rust and WASM core", conclusion: "success", durationMs: 1354000 },
+    ],
+  });
+  expect(() => parseTimingsExport(exportOf("core.yml", []).replace(REPO, "a2f0/other"), REPO, "fixture")).toThrow("describes a2f0/other");
+  expect(() => parseTimingsExport(JSON.stringify({ schemaVersion: 2, repo: REPO }), REPO, "fixture")).toThrow("schemaVersion 1");
+  expect(() => parseTimingsExport(exportOf("core.yml", [{ id: 1 }]), REPO, "fixture")).toThrow("numeric id and attempt");
+});
+
+test("merges runs by id and attempt, keeps Turbo counts a later export lacks, and reads each run at its latest attempt", () => {
+  const first = stored(exportOf("ci.yml", [ciRun(1, "2026-12-01T10:00:00Z", { turbo: { hit: 3, miss: 1, bypass: 0 } }), ciRun(2, "2026-12-02T10:00:00Z")]));
+  const second = stored(
+    exportOf("ci.yml", [
+      ciRun(1, "2026-12-01T10:00:00Z", { wallMs: 700_000 }),
+      ciRun(2, "2026-12-02T10:00:00Z", { attempt: 2, conclusion: "success" }),
+      ciRun(3, "2026-12-03T10:00:00Z", { conclusion: "failure" }),
+    ]),
+  );
+  const merged = mergeRuns(first, second);
+  expect(merged.map(item => `${item.id}:${item.attempt}`)).toEqual(["3:1", "2:2", "2:1", "1:1"]);
+  expect(merged.find(item => item.id === 1)).toMatchObject({ wallMs: 700_000, turbo: { hit: 3, miss: 1, bypass: 0 } });
+  expect(latestAttempts(merged).map(item => `${item.id}:${item.attempt}`)).toEqual(["3:1", "2:2", "1:1"]);
+});
+
+test("keeps the newer copy of one attempt whichever side it comes from", () => {
+  const inProgress = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: null, updatedAt: "2026-12-20T10:05:00Z" })]));
+  const finished = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: "success", updatedAt: "2026-12-20T10:40:00Z" })]));
+  expect(mergeRuns(finished, inProgress)[0]!.conclusion).toBe("success");
+  expect(mergeRuns(inProgress, finished)[0]!.conclusion).toBe("success");
+  const untimedOld = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: null, updatedAt: undefined })]));
+  const untimedDone = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: "failure", updatedAt: undefined })]));
+  expect(mergeRuns(untimedDone, untimedOld)[0]!.conclusion).toBe("failure");
+  expect(mergeRuns(untimedOld, untimedDone)[0]!.conclusion).toBe("failure");
+  expect(mergeRuns(finished, untimedDone)[0]!.updatedAt).toBe("2026-12-20T10:40:00Z");
+  expect(mergeRuns(untimedDone, finished)[0]!.updatedAt).toBe("2026-12-20T10:40:00Z");
+});
+
+test("reads the retention window first, then a week before the newest stored run, or an earlier window an export left pending", () => {
+  expect(nextSince({ runs: [], pendingSince: null }, NOW, 90, 7)).toBe("2026-09-22");
+  const runs = stored(exportOf("ci.yml", [ciRun(1, "2026-12-20T23:00:00Z"), ciRun(2, "2026-11-01T00:00:00Z")]));
+  expect(nextSince({ runs, pendingSince: null }, NOW, 90, 7)).toBe("2026-12-13");
+  expect(nextSince({ runs, pendingSince: "2026-10-01" }, NOW, 90, 7)).toBe("2026-10-01");
+  expect(nextSince({ runs, pendingSince: "2026-01-01" }, NOW, 90, 7)).toBe("2026-09-22");
+  const old = stored(exportOf("ci.yml", [ciRun(1, "2026-01-01T00:00:00Z")]));
+  expect(nextSince({ runs: old, pendingSince: null }, NOW, 90, 7)).toBe("2026-09-22");
+  expect(pendingAfter(null, "2026-09-22", false)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", "2026-12-13", false)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", "2026-09-22", true)).toBeNull();
+  expect(pendingAfter("2026-09-22", "2026-12-13", true)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", null, true)).toBe("2026-09-22");
+});
+
+test("an incomplete backfill is read again from its start until an export covers it", async () => {
+  const dir = tempDir("ci-report-");
+  const requests: ExportRequest[] = [];
+  let complete = false;
+  const runExport = (request: ExportRequest): string => {
+    requests.push(request);
+    const runs = request.workflow === "ci.yml" ? [ciRun(requests.length, "2026-12-20T10:00:00Z")] : [];
+    return exportOf(request.workflow, runs, { since: request.since, complete: request.workflow !== "ci.yml" || complete });
+  };
+  const base = { outPath: path.join(dir, "out.json"), cacheDir: path.join(dir, "cache"), repoDir: dir, isPublic: () => true, runExport };
+  const first = await generateCiReport({ ...base, now: NOW });
+  expect(first.workflows[0]).toMatchObject({ since: "2026-09-22", complete: false });
+  requests.length = 0;
+  await generateCiReport({ ...base, now: new Date("2026-12-22T17:00:00Z") });
+  expect(requests[0]).toMatchObject({ workflow: "ci.yml", since: "2026-09-23" });
+  complete = true;
+  requests.length = 0;
+  await generateCiReport({ ...base, now: new Date("2026-12-22T18:00:00Z") });
+  expect(requests[0]!.since).toBe("2026-09-23");
+  requests.length = 0;
+  await generateCiReport({ ...base, now: new Date("2026-12-22T19:00:00Z") });
+  expect(requests[0]!.since).toBe("2026-12-13");
+});
+
+test("computes wall-clock and start-lag percentiles over successful first attempts, rerun and flaky rates, and Turbo hit rates", () => {
+  const runs = latestAttempts(
+    stored(
+      exportOf("ci.yml", [
+        ciRun(1, "2026-12-14T10:00:00Z", { wallMs: 100_000, startLagMs: 1_000, turbo: { hit: 8, miss: 2, bypass: 1 } }),
+        ciRun(2, "2026-12-14T11:00:00Z", { wallMs: 300_000, startLagMs: 3_000, turbo: { hit: 2, miss: 8, bypass: 0 } }),
+        ciRun(3, "2026-12-14T12:00:00Z", { wallMs: 200_000, startLagMs: 2_000 }),
+        ciRun(4, "2026-12-14T13:00:00Z", { attempt: 2, wallMs: 50_000 }),
+        ciRun(5, "2026-12-14T14:00:00Z", { conclusion: "failure", wallMs: 10_000 }),
+        ciRun(6, "2026-12-14T15:00:00Z", { conclusion: "cancelled", wallMs: null, startLagMs: null }),
+        ciRun(7, "2026-12-14T16:00:00Z", { conclusion: null, wallMs: null, startLagMs: null }),
+      ]),
+    ),
+  );
+  expect(bucketStats(runs)).toEqual({
+    runs: 7,
+    success: 4,
+    failure: 1,
+    cancelled: 1,
+    other: 1,
+    reruns: 1,
+    rerunRate: 0.1429,
+    flakyPasses: 1,
+    timedRuns: 3,
+    wallP50Ms: 200_000,
+    wallP90Ms: 300_000,
+    startLagP50Ms: 2_000,
+    startLagP90Ms: 3_000,
+    turbo: { hit: 10, miss: 10, bypass: 1, hitRate: 0.5 },
+  });
+  expect(bucketStats([]).wallP50Ms).toBeNull();
+});
+
+test("shares critical-path lanes over timed runs and publishes unsafe lane names as other", () => {
+  const runs = stored(
+    exportOf("ci.yml", [
+      ciRun(1, "2026-12-14T10:00:00Z", { lastToFinish: "core / Rust and WASM core" }),
+      ciRun(2, "2026-12-14T11:00:00Z", { lastToFinish: "core / Rust and WASM core" }),
+      ciRun(3, "2026-12-14T12:00:00Z", { lastToFinish: "Test (unit)" }),
+      ciRun(4, "2026-12-14T13:00:00Z", { lastToFinish: "<script>alert(1)</script>" }),
+      ciRun(5, "2026-12-14T14:00:00Z", { conclusion: "failure", lastToFinish: "Lint" }),
+      ciRun(6, "2026-12-14T15:00:00Z", { lastToFinish: "deploy (feat/secret-branch)" }),
+      ciRun(7, "2026-12-14T16:00:00Z", { lastToFinish: "build 3023ea60a211a5e6" }),
+    ]),
+  );
+  expect(laneShares(runs)).toEqual([
+    { lane: "other", runs: 3, share: 0.5 },
+    { lane: "core / Rust and WASM core", runs: 2, share: 0.3333 },
+    { lane: "Test (unit)", runs: 1, share: 0.1667 },
+  ]);
+});
+
+test("counts nightly pass streaks from scheduled runs only; skipped jobs neither extend nor break a streak", () => {
+  const runs = stored(
+    exportOf("kani-and-fuzz.yml", [
+      nightly(1, "2026-12-10T08:23:00Z", "success", "success"),
+      nightly(2, "2026-12-11T08:23:00Z", "success", "failure"),
+      nightly(3, "2026-12-12T08:23:00Z", "success", "success"),
+      nightly(4, "2026-12-13T08:23:00Z", "success", "skipped"),
+      nightly(5, "2026-12-14T08:23:00Z", "failure", "success"),
+      nightly(6, "2026-12-15T08:23:00Z", "success", "success"),
+      ciRun(7, "2026-12-16T08:23:00Z", { jobs: [{ name: "Kani proofs", lane: "Kani proofs", conclusion: "failure", durationMs: 1 }] }),
+    ]),
+  );
+  expect(jobStreak(runs, "Kani proofs")).toEqual({
+    job: "Kani proofs",
+    runs: 6,
+    passes: 5,
+    failures: 1,
+    current: 1,
+    longest: 4,
+    lastConclusion: "success",
+    lastRunDate: "2026-12-15",
+  });
+  expect(jobStreak(runs, "Nightly libFuzzer")).toMatchObject({ runs: 5, passes: 4, failures: 1, current: 3, longest: 3 });
+  expect(jobStreak([], "Kani proofs")).toMatchObject({ runs: 0, current: 0, longest: 0, lastConclusion: null, lastRunDate: null });
+  const sharded = stored(
+    exportOf("kani-and-fuzz.yml", [
+      ciRun(8, "2026-12-16T08:23:00Z", {
+        event: "schedule",
+        jobs: [
+          { name: "Nightly libFuzzer (1/2)", lane: "Nightly libFuzzer", conclusion: "success", durationMs: 1 },
+          { name: "Nightly libFuzzer (2/2)", lane: "Nightly libFuzzer", conclusion: "timed_out", durationMs: 1 },
+        ],
+      }),
+    ]),
+  );
+  expect(jobStreak(sharded, "Nightly libFuzzer")).toMatchObject({ runs: 1, failures: 1, current: 0, lastConclusion: "timed_out" });
+});
+
+function fakeExports(byWorkflow: Record<string, unknown[]>, requests: ExportRequest[]) {
+  return (request: ExportRequest): string => {
+    requests.push(request);
+    return exportOf(request.workflow, byWorkflow[request.workflow] ?? []);
+  };
+}
+
+function memoryRemote(): RemoteStore & { objects: Map<string, string> } {
+  const objects = new Map<string, string>();
+  return {
+    objects,
+    async read(key) {
+      return objects.get(key) ?? null;
+    },
+    async write(key, text) {
+      objects.set(key, text);
+    },
+  };
+}
+
+test("backfills the retention window, then merges incrementally so runs GitHub no longer lists survive", async () => {
+  const dir = tempDir("ci-report-");
+  const outPath = path.join(dir, "artifacts", "tearleads", "ci-timings.json");
+  const cacheDir = path.join(dir, "cache");
+  const requests: ExportRequest[] = [];
+  const base = { outPath, cacheDir, repoDir: dir, isPublic: () => true };
+  await generateCiReport({
+    ...base,
+    now: NOW,
+    runExport: fakeExports(
+      {
+        "ci.yml": [ciRun(1, "2026-10-01T10:00:00Z"), ciRun(2, "2026-12-20T10:00:00Z")],
+        "core.yml": [RECORDED_CORE_RUN],
+        "kani-and-fuzz.yml": [nightly(3, "2026-12-19T08:23:00Z", "success", "success")],
+      },
+      requests,
+    ),
+  });
+  expect(requests.map(item => [item.workflow, item.since, item.gate])).toEqual([
+    ["ci.yml", "2026-09-22", "CI gate"],
+    ["core.yml", "2026-09-22", null],
+    ["protocol-models.yml", "2026-09-22", null],
+    ["kani-and-fuzz.yml", "2026-09-22", null],
+  ]);
+  const storeFile = path.join(cacheDir, REPO, "ci.yml.json");
+  expect(statSync(storeFile).mode & 0o777).toBe(0o600);
+
+  requests.length = 0;
+  const receipt = await generateCiReport({
+    ...base,
+    now: new Date("2026-12-22T17:00:00Z"),
+    runExport: fakeExports({ "ci.yml": [ciRun(2, "2026-12-20T10:00:00Z", { attempt: 2, conclusion: "success" }), ciRun(4, "2026-12-22T10:00:00Z")] }, requests),
+  });
+  expect(requests[0]).toMatchObject({ workflow: "ci.yml", since: "2026-12-13" });
+  expect(receipt.workflows[0]).toEqual({ workflow: "ci.yml", since: "2026-12-13", fetchedRuns: 2, complete: true, storedRuns: 4 });
+
+  const summary = JSON.parse(readFileSync(outPath, "utf8"));
+  assertCiTimingsSummary(summary);
+  const ci = summary.workflows[0]!;
+  expect(ci).toMatchObject({ workflow: "ci.yml", gate: "CI gate", firstRunDate: "2026-10-01", lastRunDate: "2026-12-22" });
+  expect(ci.totals).toMatchObject({ runs: 3, reruns: 1, flakyPasses: 1, timedRuns: 2 });
+  expect(ci.daily.map(day => day.date)).toEqual(["2026-10-01", "2026-12-20", "2026-12-22"]);
+  expect(ci.weekly.map(week => week.week)).toEqual(["2026-09-28", "2026-12-14", "2026-12-21"]);
+  expect(summary.workflows.map(item => item.workflow)).toEqual(CI_WORKFLOWS.map(item => item.workflow));
+  expect(summary.workflows[3]!.streaks.map(streak => [streak.job, streak.current])).toEqual([
+    ["Kani proofs", 1],
+    ["Nightly libFuzzer", 1],
+  ]);
+  const text = readFileSync(outPath, "utf8");
+  for (const forbidden of ["50598912412", "156129155024", "startedAt", "pull_request", "workflow_dispatch"]) expect(text).not.toContain(forbidden);
+});
+
+test("imports saved exports offline, mirrors stores and summary to a remote, and seeds a fresh cache from it", async () => {
+  const dir = tempDir("ci-report-");
+  const exportFile = path.join(dir, "core.json");
+  writeFileSync(exportFile, exportOf("core.yml", [RECORDED_CORE_RUN]));
+  const remote = memoryRemote();
+  const offline = () => {
+    throw new Error("must not read GitHub");
+  };
+  const receipt = await generateCiReport({
+    outPath: path.join(dir, "out.json"),
+    cacheDir: path.join(dir, "cache-a"),
+    repoDir: dir,
+    imports: [exportFile],
+    remote: { store: remote, prefix: "reviews" },
+    isPublic: () => true,
+    runExport: offline,
+    now: NOW,
+  });
+  expect(receipt.mirroredKeys).toEqual([
+    "reviews/ci-timings/v1/a2f0/tearleads/ci.yml.json",
+    "reviews/ci-timings/v1/a2f0/tearleads/core.yml.json",
+    "reviews/ci-timings/v1/a2f0/tearleads/protocol-models.yml.json",
+    "reviews/ci-timings/v1/a2f0/tearleads/kani-and-fuzz.yml.json",
+    "reviews/ci-timings/v1/a2f0/tearleads/ci-timings.json",
+  ]);
+  const seeded = await generateCiReport({
+    outPath: path.join(dir, "out2.json"),
+    cacheDir: path.join(dir, "cache-b"),
+    repoDir: dir,
+    remote: { store: remote, prefix: "reviews" },
+    isPublic: () => true,
+    runExport: request => exportOf(request.workflow, []),
+    now: NOW,
+  });
+  expect(seeded.workflows[1]).toMatchObject({ workflow: "core.yml", since: "2026-12-13", fetchedRuns: 0, storedRuns: 1 });
+
+  const unknown = path.join(dir, "other.json");
+  writeFileSync(unknown, exportOf("deploy.yml", []));
+  await expect(
+    generateCiReport({ outPath: path.join(dir, "x.json"), cacheDir: dir, repoDir: dir, imports: [unknown], isPublic: () => true, runExport: offline }),
+  ).rejects.toThrow("does not track");
+});
+
+test("refuses to publish for a repository GitHub does not report as public, and leaves the old summary", async () => {
+  const dir = tempDir("ci-report-");
+  const outPath = path.join(dir, "out.json");
+  writeFileSync(outPath, "previous\n");
+  await expect(
+    generateCiReport({ outPath, cacheDir: dir, repoDir: dir, isPublic: () => false, runExport: request => exportOf(request.workflow, []) }),
+  ).rejects.toThrow("not report a2f0/tearleads as public");
+  expect(readFileSync(outPath, "utf8")).toBe("previous\n");
+});
+
+test("the closed schema rejects added, missing, and retyped fields at every depth", async () => {
+  const dir = tempDir("ci-report-");
+  const outPath = path.join(dir, "out.json");
+  await generateCiReport({
+    outPath,
+    cacheDir: dir,
+    repoDir: dir,
+    isPublic: () => true,
+    now: NOW,
+    runExport: request => exportOf(request.workflow, request.workflow === "ci.yml" ? [ciRun(1, "2026-12-14T10:00:00Z")] : []),
+  });
+  const summary = JSON.parse(readFileSync(outPath, "utf8"));
+  expect(() => assertCiTimingsSummary(summary)).not.toThrow();
+  expect(() => assertCiTimingsSummary({ ...summary, branch: "main" })).toThrow("Forbidden field 'ci-timings.branch'");
+  const extraDay = structuredClone(summary);
+  extraDay.workflows[0].daily[0].headSha = "abc";
+  expect(() => assertCiTimingsSummary(extraDay)).toThrow("Forbidden field 'ci-timings.workflows[0].daily[0].headSha'");
+  const missing = structuredClone(summary);
+  delete missing.workflows[0].totals.reruns;
+  expect(() => assertCiTimingsSummary(missing)).toThrow("Missing field 'ci-timings.workflows[0].totals.reruns'");
+  const retyped = structuredClone(summary);
+  retyped.workflows[0].totals.wallP50Ms = "fast";
+  expect(() => assertCiTimingsSummary(retyped)).toThrow("must be an integer");
+  expect(() => assertCiTimingsSummary({ ...summary, schemaVersion: 2 })).toThrow("schemaVersion must be 1");
+  expect(() => assertMatches(obj({ name: str(/^a+$/), count: int }), { name: "b", count: 1 })).toThrow("matching");
+});
+
+test("defaults to the shared artifacts folder and rejects bad arguments", async () => {
+  expect(defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" })).toBe("/tmp/store/tearleads/ci-timings.json");
+  expect(defaultCiTimingsPath({}).endsWith(path.join("matrix-artifacts", "tearleads", "ci-timings.json"))).toBe(true);
+  expect(await runCli(["--since", "yesterday"])).toBe(1);
+  expect(await runCli(["extra"])).toBe(1);
+  expect(await runCli(["--import", "x.json", "--since", "2026-12-01"])).toBe(1);
+  expect(await runCli(["--import", path.join(tempDir("ci-report-"), "missing.json")])).toBe(1);
+});

@@ -10,7 +10,7 @@ matrix.json          Managed repositories and discovery settings
 checkouts/<name>/    One clone per repository (gitignored)
 src/                 The matrix CLI: sync, status, discover, audit, health, teardown, branches, deploy-secrets, sweep
 skills/              matrix's own skills, such as merged-commits
-scripts/reports/     Executable reports: mergedCommits.ts, updateContributions.ts, updateTraffic.ts, reviewsBackfill.ts, and reviewsReport.ts
+scripts/reports/     Executable reports: mergedCommits.ts, updateContributions.ts, updateTraffic.ts, reviewsBackfill.ts, reviewsReport.ts, ciReport.ts, and deliveryReport.ts
 scripts/secrets/     Backup entrypoint for ../matrix-secrets
 scripts/sentry/      Sentry MCP launcher for every harness
 scripts/testing/     The steps bun run check runs
@@ -49,6 +49,8 @@ bun run status
 | `bun run traffic [--profile DIR]` | Record each matrix repository's daily page views and unique visitors from GitHub's 14-day traffic window into the profile repository's traffic history, for its web page's visitors chart |
 | `bun run reviews:backfill [--source DIR]... [--ledger DIR] [--dry-run]` | Scan local Claude transcript JSONL files (including `subagents/`) for historical `review-receipt` lines and write immutable `source: "backfill"` v1 events into the local review ledger without overwriting existing files |
 | `bun run reviews:report [--out FILE] [--local-only] [--r2-only] [--skip-github] [--mirror-r2]` | Incrementally pull immutable v1 review ledger events from private R2 (`AGENT_TOOL_REVIEWS_R2_*`, `--r2-env-file`, or `telemetry.json`; `--mirror-r2` needs write access), verify public visibility via GitHub (`--skip-github` is for offline tests and requires `--out`), join PR metadata, and write `summary.json` outside Git (`../matrix-artifacts/reviews/summary.json`); its closed public schema (`schemaVersion` 2: caller-by-reviewer, diff-size, token usage, retry, turnaround, per-repository, and compact per-run rows) is `scripts/reports/reviews/schema.ts` |
+| `bun run ci:report [--out FILE] [--repo-dir DIR] [--cache-dir DIR] [--since YYYY-MM-DD] [--import FILE]... [--turbo-cache] [--mirror-r2] [--r2-env-file FILE]` | Merge `agent-tool ci timings --json` exports of a2f0/tearleads' `ci.yml`, `core.yml`, `protocol-models.yml`, and `kani-and-fuzz.yml` into a private run store (keyed by run id and attempt, so history outlives GitHub's 90 days), and write the closed-schema `ci-timings.json` outside Git (`../matrix-artifacts/tearleads/ci-timings.json`) |
+| `bun run delivery:report [--out FILE] [--since YYYY-MM-DD] [--traffic-file FILE] [--skip-live-traffic]` | Aggregate a2f0/tearleads' merged pull requests (counts, lead time, size, Conventional Commit types) and page-view trend from the profile repository's traffic history into the closed-schema `delivery.json` outside Git (`../matrix-artifacts/tearleads/delivery.json`) |
 | `bun run deslop [repo...] [--limit N] [--min-score N] [--include-tests] [--json]` | Rank source files by simplification leads (duplicated blocks, oversized files, long functions, suppression clusters, thin-wrapper cascades) in the workspace and each checkout, with `agent-tool deslop`; read-only |
 | `bun run state-machines [repo...] [--limit N] [--min-score N] [--json]` | Rank source files that look like implicit state machines (lifecycle booleans toggled together, status strings written from many places) in the workspace and each checkout, with `agent-tool state-machines`; read-only |
 | `bun run secrets:backup [dir] [--password-file f \| --no-password]` | Archive `../matrix-secrets`, GPG-encrypted unless `--no-password` |
@@ -127,6 +129,33 @@ unique visitors per repository, so a day's total across repositories counts a
 visitor once for each repository they viewed. It writes into the profile
 checkout under the same readiness rule as `contributions`, and each ignores the
 other's file, so both can run before one pull request ships them.
+
+`ci:report` and `delivery:report` feed the CI & Delivery tab of
+metrics.tearleads.com. Both write only aggregates: a closed schema, checked
+key by key before every write, holds no branch names, actors, emails, commits,
+PR numbers, or titles, and each refuses to publish unless GitHub reports
+a2f0/tearleads as public. `ci:report` runs agent-tool's export in a
+tearleads clone (`--repo-dir`, default `checkouts/tearleads`) and keeps each
+workflow's merged runs in a private store (`--cache-dir`, default
+`~/.local/state/matrix/ci-timings`). Its first run reads GitHub's whole 90-day
+window, about an hour of API reads for `ci.yml`; later runs read from a week
+before the newest stored run, or from the start of an earlier export that
+stopped before its oldest run (its limit or GitHub's listing cap), until one
+covers it. `--import` merges saved exports instead of exporting
+from GitHub (the public check still asks GitHub), `--turbo-cache` also reads every job log for Turbo cache counts (one
+read per job, so use it for short windows), and `--mirror-r2` merges with and
+uploads the stores and summary to `<prefix>/ci-timings/v1/a2f0/tearleads/` in
+the private reviews bucket, with the same credential sources as
+`reviews:report`. The summary gives, per workflow, daily and weekly runs by
+conclusion, the re-run rate and flaky passes (runs whose latest attempt,
+above 1, succeeded), wall-clock and start-lag p50/p90 over
+successful first attempts, Turbo hit rates, the lanes that finished last, and
+the pass streaks of `kani-and-fuzz.yml`'s nightly `Kani proofs` and
+`Nightly libFuzzer` jobs over scheduled runs. `core.yml` and
+`protocol-models.yml` are reusable workflows `ci.yml` calls, so their own runs
+are only manual dispatches. `delivery:report` reads the profile repository's
+`traffic/views.json` (`bun run traffic`) and merges GitHub's current 14-day
+window in memory, without changing that file.
 
 ## Managed repositories
 
