@@ -25,15 +25,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Run gh, retrying a failed call, since GitHub's GraphQL API answers a slow query with a transient 502. */
-function ghWithRetry(args: string[]): string {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return runGh(args);
-    } catch (error) {
-      if (attempt >= ATTEMPTS) throw error;
-      Bun.sleepSync(2_000 * attempt);
-    }
+/** A gh failure worth retrying: a GitHub server error or a timeout, never an auth or not-found error. */
+const TRANSIENT = /HTTP 5\d\d|timed? ?out|timeout/i;
+
+/** Run gh, retrying a transient failure, since GitHub's GraphQL API answers a slow query with a 502. */
+function ghWithRetry(args: string[], attempt = 1): string {
+  try {
+    return runGh(args);
+  } catch (error) {
+    if (attempt >= ATTEMPTS || !TRANSIENT.test(error instanceof Error ? error.message : String(error))) throw error;
+    Bun.sleepSync(2_000 * attempt);
+    return ghWithRetry(args, attempt + 1);
   }
 }
 

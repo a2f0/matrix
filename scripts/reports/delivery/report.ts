@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { runGh } from "../../../src/gh";
+import { checkoutPath } from "../../../src/manifest";
 import { isDate } from "../contributions/history";
 import { artifactsRoot, writeFileAtomic } from "../shared/publish";
 import { type DayTraffic, fillWindow, parseTraffic, parseViews, recordTraffic, TRAFFIC_FILE, type Traffic } from "../traffic/history";
@@ -11,6 +12,8 @@ import { assertDeliverySummary } from "./schema";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 const DELIVERY_REPO = "a2f0/tearleads";
+/** The owner's profile repository, whose matrix checkout holds the traffic history `bun run traffic` keeps. */
+const PROFILE_REPO = "a2f0/a2f0";
 
 const USAGE = `Usage: bun run delivery:report [options]
 
@@ -23,8 +26,8 @@ closed-schema delivery.json outside Git. Writes nothing else.
 Options:
   --out <file>           Summary path (default: $MATRIX_ARTIFACTS_DIR/tearleads/delivery.json or ../matrix-artifacts/tearleads/delivery.json)
   --since <YYYY-MM-DD>   Count pull requests created on or after this UTC day (default: all)
-  --traffic-file <file>  Traffic history to read (default: checkouts/a2f0/${TRAFFIC_FILE}; skipped when missing)
-  --skip-live-traffic    Do not read GitHub's current traffic window (it needs push access)
+  --traffic-file <file>  Traffic history to read (default: ${TRAFFIC_FILE} in the ${PROFILE_REPO} checkout; skipped when missing)
+  --skip-live-traffic    Do not read GitHub's current traffic window (it needs push access; without it the stored history is used)
   --help                 Show this help
 `;
 
@@ -59,7 +62,14 @@ function loadTraffic(options: DeliveryReportOptions, now: Date): { traffic: Traf
   const file = options.trafficFile;
   const stored = file && existsSync(file) ? parseTraffic(readFileSync(file, "utf8"), file) : null;
   if (!options.liveTraffic) return { traffic: stored, liveDays: 0 };
-  const days: Map<string, DayTraffic> = fillWindow(parseViews(DELIVERY_REPO, (options.fetchViews ?? ghViews)(DELIVERY_REPO)));
+  let days: Map<string, DayTraffic>;
+  try {
+    days = fillWindow(parseViews(DELIVERY_REPO, (options.fetchViews ?? ghViews)(DELIVERY_REPO)));
+  } catch (error) {
+    // Reading traffic needs push access; the stored history still gives the trend.
+    process.stderr.write(`Using the stored traffic history only: ${error instanceof Error ? error.message : String(error)}\n`);
+    return { traffic: stored, liveDays: 0 };
+  }
   return { traffic: recordTraffic(stored, now.toISOString(), new Map([[DELIVERY_REPO, days]])), liveDays: days.size };
 }
 
@@ -111,7 +121,7 @@ function runInner(argv: string[]): number {
   const receipt = generateDeliveryReport({
     outPath: values.out ? path.resolve(values.out) : defaultDeliveryPath(),
     since: validSince(values.since),
-    trafficFile: values["traffic-file"] ? path.resolve(values["traffic-file"]) : path.join(ROOT, "checkouts", "a2f0", TRAFFIC_FILE),
+    trafficFile: values["traffic-file"] ? path.resolve(values["traffic-file"]) : path.join(checkoutPath(ROOT, PROFILE_REPO), TRAFFIC_FILE),
     liveTraffic: !values["skip-live-traffic"],
   });
   process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);

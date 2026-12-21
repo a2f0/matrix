@@ -38,6 +38,12 @@ export interface RunStore {
   readonly schemaVersion: 1;
   readonly repo: string;
   readonly workflow: string;
+  /**
+   * The first day of an export that stopped before its oldest run (its limit,
+   * or GitHub's listing cap), so the next run reads from there again instead
+   * of only the last week; null once an export covered its whole window.
+   */
+  readonly pendingSince: string | null;
   readonly runs: readonly StoredRun[];
 }
 
@@ -45,9 +51,13 @@ export interface RunStore {
 export interface TimingsExport {
   readonly repo: string;
   readonly workflow: string;
+  /** The first UTC day the export read, or null when it read the latest runs instead. */
+  readonly since: string | null;
   readonly complete: boolean;
   readonly runs: readonly StoredRun[];
 }
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -96,6 +106,15 @@ function parseRun(value: unknown): StoredRun {
   };
 }
 
+const dayOrNull = (value: unknown): string | null => (typeof value === "string" && DAY.test(value) ? value : null);
+
+function exportHeader(value: unknown, expectedRepo: string, source: string): Omit<TimingsExport, "runs"> & { runs: unknown[] } {
+  if (!isRecord(value) || value.schemaVersion !== 1) throw new Error(`${source} is not an agent-tool ci timings export (schemaVersion 1).`);
+  if (value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
+  if (typeof value.workflow !== "string" || !Array.isArray(value.runs)) throw new Error(`${source} has no workflow or runs.`);
+  return { repo: expectedRepo, workflow: value.workflow, since: dayOrNull(value.since), complete: value.complete === true, runs: value.runs };
+}
+
 /** Read an `agent-tool ci timings --json` export, refusing any other schema or repository. */
 export function parseTimingsExport(text: string, expectedRepo: string, source: string): TimingsExport {
   let value: unknown;
@@ -104,11 +123,9 @@ export function parseTimingsExport(text: string, expectedRepo: string, source: s
   } catch {
     throw new Error(`${source} is not JSON.`);
   }
-  if (!isRecord(value) || value.schemaVersion !== 1) throw new Error(`${source} is not an agent-tool ci timings export (schemaVersion 1).`);
-  if (value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
-  if (typeof value.workflow !== "string" || !Array.isArray(value.runs)) throw new Error(`${source} has no workflow or runs.`);
+  const header = exportHeader(value, expectedRepo, source);
   try {
-    return { repo: expectedRepo, workflow: value.workflow, complete: value.complete === true, runs: value.runs.map(parseRun) };
+    return { ...header, runs: header.runs.map(parseRun) };
   } catch (error) {
     throw new Error(`${source} has ${error instanceof Error ? error.message : String(error)}.`);
   }
@@ -129,6 +146,19 @@ export function mergeRuns(stored: readonly StoredRun[], incoming: readonly Store
     merged.set(runKey(run), run.turbo === null && previous?.turbo ? { ...run, turbo: previous.turbo } : run);
   }
   return [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id || b.attempt - a.attempt);
+}
+
+/** The earlier of two optional days. */
+export const earlierDay = (a: string | null, b: string | null): string | null => (a === null ? b : b === null || a < b ? a : b);
+
+/**
+ * The store's `pendingSince` after an export of the window starting `since`:
+ * an incomplete export leaves its window pending, and a complete one clears
+ * any pending window it covered.
+ */
+export function pendingAfter(pending: string | null, since: string | null, complete: boolean): string | null {
+  if (!complete) return earlierDay(pending, since);
+  return pending !== null && since !== null && pending < since ? pending : null;
 }
 
 /** Each run's latest attempt the store has seen. */
@@ -152,11 +182,11 @@ export function parseRunStore(text: string, repo: string, workflow: string, sour
   if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.runs)) throw new Error(`${source} is not a ci:report run store.`);
   if (value.repo !== repo || value.workflow !== workflow)
     throw new Error(`${source} holds ${String(value.repo)} ${String(value.workflow)}, not ${repo} ${workflow}.`);
-  return { schemaVersion: 1, repo, workflow, runs: value.runs.map(parseRun) };
+  return { schemaVersion: 1, repo, workflow, pendingSince: dayOrNull(value.pendingSince), runs: value.runs.map(parseRun) };
 }
 
 export function readRunStore(file: string, repo: string, workflow: string): RunStore {
-  if (!existsSync(file)) return { schemaVersion: 1, repo, workflow, runs: [] };
+  if (!existsSync(file)) return { schemaVersion: 1, repo, workflow, pendingSince: null, runs: [] };
   return parseRunStore(readFileSync(file, "utf8"), repo, workflow, file);
 }
 
@@ -164,15 +194,31 @@ export function serializeRunStore(store: RunStore): string {
   return `${JSON.stringify(store)}\n`;
 }
 
+/** The oldest UTC day GitHub still keeps runs for. */
+function retentionFloor(now: Date, retentionDays: number): string {
+  return new Date(now.getTime() - retentionDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * A pending window clipped to what GitHub still keeps, so a window that aged
+ * out of retention cannot stay pending forever.
+ */
+export function livePending(pending: string | null, now: Date, retentionDays: number): string | null {
+  const floor = retentionFloor(now, retentionDays);
+  return pending !== null && pending < floor ? floor : pending;
+}
+
 /**
  * The first UTC day the next export must read: the retention window on a
  * first run, otherwise a week before the newest stored run, so re-runs of
- * recent runs and runs that were still in progress are read again.
+ * recent runs and runs that were still in progress are read again. An
+ * earlier export that stopped short (`pendingSince`) is read again from its
+ * own start, as far back as GitHub still keeps runs.
  */
-export function nextSince(runs: readonly StoredRun[], now: Date, retentionDays: number, lookbackDays: number): string {
-  const floor = new Date(now.getTime() - retentionDays * 86_400_000);
-  if (runs.length === 0) return floor.toISOString().slice(0, 10);
-  const newest = Math.max(...runs.map(run => Date.parse(run.createdAt)));
-  const since = new Date(Math.max(floor.getTime(), newest - lookbackDays * 86_400_000));
-  return since.toISOString().slice(0, 10);
+export function nextSince(store: Pick<RunStore, "runs" | "pendingSince">, now: Date, retentionDays: number, lookbackDays: number): string {
+  const floor = retentionFloor(now, retentionDays);
+  if (store.runs.length === 0) return floor;
+  const newest = Math.max(...store.runs.map(run => Date.parse(run.createdAt)));
+  const recent = new Date(newest - lookbackDays * 86_400_000).toISOString().slice(0, 10);
+  return livePending(earlierDay(store.pendingSince, recent), now, retentionDays)!;
 }

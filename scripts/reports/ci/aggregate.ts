@@ -39,8 +39,9 @@ function conclusionCounts(runs: readonly StoredRun[]): Pick<CiBucketStats, "succ
 
 /**
  * Runs whose wall clock and start lag compare fairly: successful first
- * attempts in which a job ran (and the gate job, when named, existed), the
- * rule `agent-tool ci timings` applies to its own summary.
+ * attempts with both measured, the rule `agent-tool ci timings` applies to its
+ * own summary. The export leaves both null when no job ran or the named gate
+ * job is missing, so those runs drop out here too.
  */
 function timedRuns(runs: readonly StoredRun[]): StoredRun[] {
   return runs.filter(run => run.attempt === 1 && run.conclusion === "success" && run.wallMs !== null && run.startLagMs !== null);

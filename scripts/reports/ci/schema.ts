@@ -17,8 +17,12 @@ import {
 
 export const CI_TIMINGS_SCHEMA_VERSION = 1 as const;
 
-/** A job or lane name safe to publish: printable, bounded, no markup. */
-export const LANE = /^[\p{L}\p{N} _.,:;()[\]/&+#'-]{1,120}$/u;
+/**
+ * A job or lane name safe to publish: printable, bounded, no markup, and
+ * nothing shaped like a branch or ref (a slash between non-spaces, as in
+ * `feat/x`; lanes separate a called workflow with ` / `) or a commit SHA.
+ */
+export const LANE = /^(?!.*\S\/\S)(?!.*[0-9a-f]{12})[\p{L}\p{N} _.,:;()[\]/&+#'-]{1,120}$/iu;
 const WORKFLOW = /^[A-Za-z0-9_.-]{1,100}\.ya?ml$/;
 const CONCLUSION = /^[a-z_]{1,40}$/;
 

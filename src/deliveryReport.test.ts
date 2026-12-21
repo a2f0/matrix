@@ -217,6 +217,25 @@ test("writes delivery.json from GitHub and the stored traffic history merged wit
   expect(readFileSync(trafficFile, "utf8")).toContain('"asOf": "2026-12-08T12:00:00.000Z"');
 });
 
+test("falls back to the stored history when GitHub refuses the live traffic window", () => {
+  const dir = tempDir("delivery-report-");
+  const trafficFile = path.join(dir, "views.json");
+  writeFileSync(
+    trafficFile,
+    serializeTraffic({ schemaVersion: 1, asOf: "2026-12-08T12:00:00.000Z", days: { "2026-12-01": { [REPO]: { views: 3, uniques: 1 } } } }),
+  );
+  const receipt = generateDeliveryReport({
+    outPath: path.join(dir, "d.json"),
+    trafficFile,
+    liveTraffic: true,
+    fetchPrs: () => ({ isPrivate: false, prs: [] }),
+    fetchViews: () => {
+      throw new Error("gh api failed (gh: Must have push access to repository (HTTP 403)).");
+    },
+  });
+  expect(receipt).toMatchObject({ trafficDays: 1, liveTrafficDays: 0 });
+});
+
 test("reads only the stored history without live traffic, and none when the file is missing", () => {
   const dir = tempDir("delivery-report-");
   const fetchPrs = () => ({ isPrivate: false, prs: [] });

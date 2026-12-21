@@ -4,7 +4,7 @@ import path from "node:path";
 import { bucketStats, jobStreak, laneShares } from "../scripts/reports/ci/aggregate";
 import { CI_WORKFLOWS, defaultCiTimingsPath, type ExportRequest, generateCiReport, type RemoteStore, run as runCli } from "../scripts/reports/ci/report";
 import { assertCiTimingsSummary } from "../scripts/reports/ci/schema";
-import { latestAttempts, mergeRuns, nextSince, parseTimingsExport, type StoredRun } from "../scripts/reports/ci/store";
+import { latestAttempts, mergeRuns, nextSince, parseTimingsExport, pendingAfter, type StoredRun } from "../scripts/reports/ci/store";
 import { assertMatches, int, obj, str } from "../scripts/reports/shared/closedSchema";
 import { tempDir } from "./testFixtures";
 
@@ -136,12 +136,42 @@ test("merges runs by id and attempt, keeps Turbo counts a later export lacks, an
   expect(latestAttempts(merged).map(item => `${item.id}:${item.attempt}`)).toEqual(["3:1", "2:2", "1:1"]);
 });
 
-test("reads the retention window first, then a week before the newest stored run", () => {
-  expect(nextSince([], NOW, 90, 7)).toBe("2026-09-22");
+test("reads the retention window first, then a week before the newest stored run, or an earlier window an export left pending", () => {
+  expect(nextSince({ runs: [], pendingSince: null }, NOW, 90, 7)).toBe("2026-09-22");
   const runs = stored(exportOf("ci.yml", [ciRun(1, "2026-12-20T23:00:00Z"), ciRun(2, "2026-11-01T00:00:00Z")]));
-  expect(nextSince(runs, NOW, 90, 7)).toBe("2026-12-13");
+  expect(nextSince({ runs, pendingSince: null }, NOW, 90, 7)).toBe("2026-12-13");
+  expect(nextSince({ runs, pendingSince: "2026-10-01" }, NOW, 90, 7)).toBe("2026-10-01");
+  expect(nextSince({ runs, pendingSince: "2026-01-01" }, NOW, 90, 7)).toBe("2026-09-22");
   const old = stored(exportOf("ci.yml", [ciRun(1, "2026-01-01T00:00:00Z")]));
-  expect(nextSince(old, NOW, 90, 7)).toBe("2026-09-22");
+  expect(nextSince({ runs: old, pendingSince: null }, NOW, 90, 7)).toBe("2026-09-22");
+  expect(pendingAfter(null, "2026-09-22", false)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", "2026-12-13", false)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", "2026-09-22", true)).toBeNull();
+  expect(pendingAfter("2026-09-22", "2026-12-13", true)).toBe("2026-09-22");
+});
+
+test("an incomplete backfill is read again from its start until an export covers it", async () => {
+  const dir = tempDir("ci-report-");
+  const requests: ExportRequest[] = [];
+  let complete = false;
+  const runExport = (request: ExportRequest): string => {
+    requests.push(request);
+    const runs = request.workflow === "ci.yml" ? [ciRun(requests.length, "2026-12-20T10:00:00Z")] : [];
+    return exportOf(request.workflow, runs, { since: request.since, complete: request.workflow !== "ci.yml" || complete });
+  };
+  const base = { outPath: path.join(dir, "out.json"), cacheDir: path.join(dir, "cache"), repoDir: dir, isPublic: () => true, runExport };
+  const first = await generateCiReport({ ...base, now: NOW });
+  expect(first.workflows[0]).toMatchObject({ since: "2026-09-22", complete: false });
+  requests.length = 0;
+  await generateCiReport({ ...base, now: new Date("2026-12-22T17:00:00Z") });
+  expect(requests[0]).toMatchObject({ workflow: "ci.yml", since: "2026-09-23" });
+  complete = true;
+  requests.length = 0;
+  await generateCiReport({ ...base, now: new Date("2026-12-22T18:00:00Z") });
+  expect(requests[0]!.since).toBe("2026-09-23");
+  requests.length = 0;
+  await generateCiReport({ ...base, now: new Date("2026-12-22T19:00:00Z") });
+  expect(requests[0]!.since).toBe("2026-12-13");
 });
 
 test("computes wall-clock and start-lag percentiles over successful first attempts, rerun and flaky rates, and Turbo hit rates", () => {
@@ -185,12 +215,14 @@ test("shares critical-path lanes over timed runs and publishes unsafe lane names
       ciRun(3, "2026-12-14T12:00:00Z", { lastToFinish: "Test (unit)" }),
       ciRun(4, "2026-12-14T13:00:00Z", { lastToFinish: "<script>alert(1)</script>" }),
       ciRun(5, "2026-12-14T14:00:00Z", { conclusion: "failure", lastToFinish: "Lint" }),
+      ciRun(6, "2026-12-14T15:00:00Z", { lastToFinish: "deploy (feat/secret-branch)" }),
+      ciRun(7, "2026-12-14T16:00:00Z", { lastToFinish: "build 3023ea60a211a5e6" }),
     ]),
   );
   expect(laneShares(runs)).toEqual([
-    { lane: "core / Rust and WASM core", runs: 2, share: 0.5 },
-    { lane: "other", runs: 1, share: 0.25 },
-    { lane: "Test (unit)", runs: 1, share: 0.25 },
+    { lane: "other", runs: 3, share: 0.5 },
+    { lane: "core / Rust and WASM core", runs: 2, share: 0.3333 },
+    { lane: "Test (unit)", runs: 1, share: 0.1667 },
   ]);
 });
 
