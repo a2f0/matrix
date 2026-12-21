@@ -1,11 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/scripts/github";
 import { git } from "../../../src/git";
 import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
 import { reviewLedgerDir } from "../../../src/reviewSync";
+import { artifactsRoot, writeFileAtomic } from "../shared/publish";
 import { buildPublicReviewsSummary } from "./aggregate";
 import { type FetchRepoPrs, fetchRepoPrsViaGh, type GitHubPrRecord } from "./githubPrs";
 import { loadReviewLedgers, type PairedReviewRun, type RawCarriedEvent } from "./ledger";
@@ -34,8 +33,7 @@ Options:
 `;
 
 export function defaultReviewsSummaryPath(env: NodeJS.ProcessEnv = process.env, root: string = ROOT): string {
-  const artifactsRoot = env.MATRIX_ARTIFACTS_DIR?.trim() ? path.resolve(env.MATRIX_ARTIFACTS_DIR.trim()) : path.resolve(root, "..", "matrix-artifacts");
-  return path.join(artifactsRoot, "reviews", "summary.json");
+  return path.join(artifactsRoot(env, root), "reviews", "summary.json");
 }
 
 export interface GenerateReportOptions {
@@ -75,19 +73,6 @@ export interface GenerateReportReceipt {
   readonly eventFilesRead: number;
   readonly r2Pull: R2PullResult | null;
   readonly mirroredR2Key: string | null;
-}
-
-function writeFileAtomic(targetPath: string, content: string): void {
-  mkdirSync(path.dirname(targetPath), { recursive: true });
-  const temp = `${targetPath}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temp, content, "utf8");
-    renameSync(temp, targetPath);
-  } finally {
-    try {
-      rmSync(temp, { force: true });
-    } catch {}
-  }
 }
 
 function recordEarliest(repoRaw: string | null, iso: string, canonical: ReadonlyMap<string, string>, earliest: Map<string, number>): void {

@@ -27,6 +27,8 @@ export interface StoredRun {
   readonly event: string;
   readonly conclusion: string | null;
   readonly createdAt: string;
+  /** When GitHub last changed the run, so the newer of two copies of one attempt wins a merge. */
+  readonly updatedAt: string | null;
   readonly wallMs: number | null;
   readonly startLagMs: number | null;
   readonly lastToFinish: string | null;
@@ -98,6 +100,7 @@ function parseRun(value: unknown): StoredRun {
     event: typeof value.event === "string" ? value.event : "unknown",
     conclusion: nullableString(value.conclusion),
     createdAt: value.createdAt as string,
+    updatedAt: typeof value.updatedAt === "string" && !Number.isNaN(Date.parse(value.updatedAt)) ? value.updatedAt : null,
     wallMs: nullableCount(value.wallMs),
     startLagMs: nullableCount(value.startLagMs),
     lastToFinish: nullableString(value.lastToFinish),
@@ -134,17 +137,35 @@ export function parseTimingsExport(text: string, expectedRepo: string, source: s
 const runKey = (run: StoredRun): string => `${run.id}:${run.attempt}`;
 
 /**
- * Merge newly exported runs into stored ones by run id and attempt. A newer
- * export of the same attempt replaces the stored one (a run may have been
- * listed while incomplete), except that Turbo counts a later export lacks
- * are kept, since only `--turbo-cache` exports carry them.
+ * Whether `previous` is a newer copy of the same attempt than `run`: GitHub
+ * changed it later, or, without both times, it has a conclusion `run` lacks.
+ * A copy from another machine's mirror or an older saved export can be either.
+ */
+function isNewer(previous: StoredRun, run: StoredRun): boolean {
+  if (previous.updatedAt && run.updatedAt) {
+    const diff = Date.parse(previous.updatedAt) - Date.parse(run.updatedAt);
+    if (diff !== 0) return diff > 0;
+  }
+  if (previous.conclusion !== null && run.conclusion === null) return true;
+  if (previous.conclusion === null && run.conclusion !== null) return false;
+  return previous.updatedAt !== null && run.updatedAt === null;
+}
+
+function mergeOne(previous: StoredRun | undefined, run: StoredRun): StoredRun {
+  if (!previous) return run;
+  const [newer, older] = isNewer(previous, run) ? [previous, run] : [run, previous];
+  // Only `--turbo-cache` exports carry Turbo counts, so keep them when the newer copy lacks them.
+  return newer.turbo === null && older.turbo ? { ...newer, turbo: older.turbo } : newer;
+}
+
+/**
+ * Merge runs into stored ones by run id and attempt. Of two copies of one
+ * attempt the newer wins (a run may have been listed while in progress), and
+ * on a tie the incoming copy.
  */
 export function mergeRuns(stored: readonly StoredRun[], incoming: readonly StoredRun[]): StoredRun[] {
   const merged = new Map(stored.map(run => [runKey(run), run]));
-  for (const run of incoming) {
-    const previous = merged.get(runKey(run));
-    merged.set(runKey(run), run.turbo === null && previous?.turbo ? { ...run, turbo: previous.turbo } : run);
-  }
+  for (const run of incoming) merged.set(runKey(run), mergeOne(merged.get(runKey(run)), run));
   return [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id || b.attempt - a.attempt);
 }
 
@@ -158,7 +179,8 @@ export const earlierDay = (a: string | null, b: string | null): string | null =>
  */
 export function pendingAfter(pending: string | null, since: string | null, complete: boolean): string | null {
   if (!complete) return earlierDay(pending, since);
-  return pending !== null && since !== null && pending < since ? pending : null;
+  // An export of the latest runs (no since) covers no particular window.
+  return since !== null && pending !== null && since <= pending ? null : pending;
 }
 
 /** Each run's latest attempt the store has seen. */
@@ -218,7 +240,7 @@ export function livePending(pending: string | null, now: Date, retentionDays: nu
 export function nextSince(store: Pick<RunStore, "runs" | "pendingSince">, now: Date, retentionDays: number, lookbackDays: number): string {
   const floor = retentionFloor(now, retentionDays);
   if (store.runs.length === 0) return floor;
-  const newest = Math.max(...store.runs.map(run => Date.parse(run.createdAt)));
+  const newest = store.runs.reduce((latest, run) => Math.max(latest, Date.parse(run.createdAt)), 0);
   const recent = new Date(newest - lookbackDays * 86_400_000).toISOString().slice(0, 10);
   return livePending(earlierDay(store.pendingSince, recent), now, retentionDays)!;
 }

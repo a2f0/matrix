@@ -141,8 +141,8 @@ workflow's merged runs in a private store (`--cache-dir`, default
 window, about an hour of API reads for `ci.yml`; later runs read from a week
 before the newest stored run, or from the start of an earlier export that
 stopped before its oldest run (its limit or GitHub's listing cap), until one
-covers it. `--import` merges saved exports without reading
-GitHub, `--turbo-cache` also reads every job log for Turbo cache counts (one
+covers it. `--import` merges saved exports instead of exporting
+from GitHub (the public check still asks GitHub), `--turbo-cache` also reads every job log for Turbo cache counts (one
 read per job, so use it for short windows), and `--mirror-r2` merges with and
 uploads the stores and summary to `<prefix>/ci-timings/v1/a2f0/tearleads/` in
 the private reviews bucket, with the same credential sources as

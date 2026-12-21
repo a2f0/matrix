@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -60,7 +60,7 @@ Options:
   --repo-dir <dir>      A ${CI_REPO} clone agent-tool reads GitHub from (default: its matrix checkout)
   --cache-dir <dir>     Private run store directory (default: $XDG_STATE_HOME/matrix/ci-timings or ~/.local/state/matrix/ci-timings)
   --since <YYYY-MM-DD>  Read runs created on or after this UTC day instead of the incremental default
-  --import <file>       Merge a saved export instead of reading GitHub (repeatable; offline)
+  --import <file>       Merge a saved export instead of exporting from GitHub (repeatable; the public check still asks GitHub)
   --turbo-cache         Also read every job log for Turbo cache counts (one GitHub read per job; slow)
   --mirror-r2           Merge with and upload the run stores and summary to private R2 (needs writer credentials)
   --r2-env-file <file>  Plain KEY=VALUE file holding R2 credentials (AGENT_TOOL_REVIEWS_R2_*)
@@ -204,6 +204,9 @@ async function mirror(options: CiReportOptions, stores: readonly RunStore[], sum
 
 /** Merge new runs into each workflow's store and write the public summary. */
 export async function generateCiReport(options: CiReportOptions): Promise<CiReportReceipt> {
+  if (options.imports?.length && (options.since || options.turboCache)) {
+    throw new Error("--import merges saved exports as they are; it cannot take --since or --turbo-cache.");
+  }
   if (!(options.isPublic ?? repositoryIsPublic)(CI_REPO)) throw new Error(`Refusing to publish CI timings: GitHub does not report ${CI_REPO} as public.`);
   const now = options.now ?? new Date();
   const imports = options.imports?.length ? readImports(options.imports) : null;
@@ -274,6 +277,10 @@ async function runInner(argv: string[]): Promise<number> {
     return 0;
   }
   if (positionals.length > 0) throw new Error(`Unexpected positional argument '${positionals[0]}'.`);
+  if (values.import?.length && (values.since || values["turbo-cache"]))
+    throw new Error("--import merges saved exports as they are; it cannot take --since or --turbo-cache.");
+  const missing = values.import?.find(file => !existsSync(file));
+  if (missing) throw new Error(`--import file not found: '${missing}'.`);
   const receipt = await generateCiReport({
     outPath: resolved(values.out) ?? defaultCiTimingsPath(),
     repoDir: resolved(values["repo-dir"]) ?? checkoutPath(ROOT, CI_REPO),

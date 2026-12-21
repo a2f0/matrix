@@ -97,12 +97,14 @@ export function laneShares(runs: readonly StoredRun[]): CiLaneShare[] {
     .sort((a, b) => b.runs - a.runs || a.lane.localeCompare(b.lane));
 }
 
-type JobOutcome = "pass" | "fail" | null;
+type JobOutcome = { readonly outcome: "pass" | "fail"; readonly conclusion: string } | null;
 
+/** A job's outcome in one run across all its shards: any failed shard fails it, and it passes only when every shard succeeded. */
 function jobOutcome(run: StoredRun, job: string): JobOutcome {
-  const found = run.jobs.find(candidate => candidate.lane === job || candidate.name === job);
-  if (found?.conclusion === "success") return "pass";
-  return FAILED.has(found?.conclusion ?? "") ? "fail" : null;
+  const shards = run.jobs.filter(candidate => candidate.lane === job || candidate.name === job);
+  const failed = shards.find(shard => FAILED.has(shard.conclusion ?? ""));
+  if (failed) return { outcome: "fail", conclusion: failed.conclusion! };
+  return shards.length > 0 && shards.every(shard => shard.conclusion === "success") ? { outcome: "pass", conclusion: "success" } : null;
 }
 
 /**
@@ -112,23 +114,24 @@ function jobOutcome(run: StoredRun, job: string): JobOutcome {
  */
 export function jobStreak(runs: readonly StoredRun[], job: string): CiStreak {
   const scheduled = runs.filter(run => run.event === "schedule").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const outcomes = scheduled.map(run => ({ run, outcome: jobOutcome(run, job) })).filter(item => item.outcome !== null);
+  const outcomes = scheduled
+    .map(run => ({ run, result: jobOutcome(run, job) }))
+    .filter((item): item is { run: StoredRun; result: NonNullable<JobOutcome> } => item.result !== null);
   let current = 0;
   let longest = 0;
-  for (const { outcome } of outcomes) {
-    current = outcome === "pass" ? current + 1 : 0;
+  for (const { result } of outcomes) {
+    current = result.outcome === "pass" ? current + 1 : 0;
     longest = Math.max(longest, current);
   }
   const last = outcomes.at(-1);
-  const lastJob = last?.run.jobs.find(candidate => candidate.lane === job || candidate.name === job);
   return {
     job: publicLane(job),
     runs: outcomes.length,
-    passes: outcomes.filter(item => item.outcome === "pass").length,
-    failures: outcomes.filter(item => item.outcome === "fail").length,
+    passes: outcomes.filter(item => item.result.outcome === "pass").length,
+    failures: outcomes.filter(item => item.result.outcome === "fail").length,
     current,
     longest,
-    lastConclusion: lastJob?.conclusion ?? null,
+    lastConclusion: last?.result.conclusion ?? null,
     lastRunDate: last ? dateOf(last.run) : null,
   };
 }

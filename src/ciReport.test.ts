@@ -98,7 +98,7 @@ function nightly(id: number, createdAt: string, kani: string, fuzz: string): Rec
 
 const stored = (text: string): StoredRun[] => [...parseTimingsExport(text, REPO, "fixture").runs];
 
-test("parses a recorded export and keeps only aggregate inputs, never job ids or timestamps beyond createdAt", () => {
+test("parses a recorded export and keeps only aggregate inputs, never job ids or job timestamps", () => {
   const parsed = parseTimingsExport(exportOf("core.yml", [RECORDED_CORE_RUN]), REPO, "fixture");
   expect(parsed.complete).toBe(true);
   expect(parsed.runs[0]).toEqual({
@@ -107,6 +107,7 @@ test("parses a recorded export and keeps only aggregate inputs, never job ids or
     event: "workflow_dispatch",
     conclusion: "success",
     createdAt: "2026-12-20T07:55:29Z",
+    updatedAt: "2026-12-20T08:22:05Z",
     wallMs: 1595000,
     startLagMs: 100000,
     lastToFinish: "OSS billing isolation",
@@ -136,6 +137,19 @@ test("merges runs by id and attempt, keeps Turbo counts a later export lacks, an
   expect(latestAttempts(merged).map(item => `${item.id}:${item.attempt}`)).toEqual(["3:1", "2:2", "1:1"]);
 });
 
+test("keeps the newer copy of one attempt whichever side it comes from", () => {
+  const inProgress = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: null, updatedAt: "2026-12-20T10:05:00Z" })]));
+  const finished = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: "success", updatedAt: "2026-12-20T10:40:00Z" })]));
+  expect(mergeRuns(finished, inProgress)[0]!.conclusion).toBe("success");
+  expect(mergeRuns(inProgress, finished)[0]!.conclusion).toBe("success");
+  const untimedOld = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: null, updatedAt: undefined })]));
+  const untimedDone = stored(exportOf("ci.yml", [ciRun(9, "2026-12-20T10:00:00Z", { conclusion: "failure", updatedAt: undefined })]));
+  expect(mergeRuns(untimedDone, untimedOld)[0]!.conclusion).toBe("failure");
+  expect(mergeRuns(untimedOld, untimedDone)[0]!.conclusion).toBe("failure");
+  expect(mergeRuns(finished, untimedDone)[0]!.updatedAt).toBe("2026-12-20T10:40:00Z");
+  expect(mergeRuns(untimedDone, finished)[0]!.updatedAt).toBe("2026-12-20T10:40:00Z");
+});
+
 test("reads the retention window first, then a week before the newest stored run, or an earlier window an export left pending", () => {
   expect(nextSince({ runs: [], pendingSince: null }, NOW, 90, 7)).toBe("2026-09-22");
   const runs = stored(exportOf("ci.yml", [ciRun(1, "2026-12-20T23:00:00Z"), ciRun(2, "2026-11-01T00:00:00Z")]));
@@ -148,6 +162,7 @@ test("reads the retention window first, then a week before the newest stored run
   expect(pendingAfter("2026-09-22", "2026-12-13", false)).toBe("2026-09-22");
   expect(pendingAfter("2026-09-22", "2026-09-22", true)).toBeNull();
   expect(pendingAfter("2026-09-22", "2026-12-13", true)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", null, true)).toBe("2026-09-22");
 });
 
 test("an incomplete backfill is read again from its start until an export covers it", async () => {
@@ -250,6 +265,18 @@ test("counts nightly pass streaks from scheduled runs only; skipped jobs neither
   });
   expect(jobStreak(runs, "Nightly libFuzzer")).toMatchObject({ runs: 5, passes: 4, failures: 1, current: 3, longest: 3 });
   expect(jobStreak([], "Kani proofs")).toMatchObject({ runs: 0, current: 0, longest: 0, lastConclusion: null, lastRunDate: null });
+  const sharded = stored(
+    exportOf("kani-and-fuzz.yml", [
+      ciRun(8, "2026-12-16T08:23:00Z", {
+        event: "schedule",
+        jobs: [
+          { name: "Nightly libFuzzer (1/2)", lane: "Nightly libFuzzer", conclusion: "success", durationMs: 1 },
+          { name: "Nightly libFuzzer (2/2)", lane: "Nightly libFuzzer", conclusion: "timed_out", durationMs: 1 },
+        ],
+      }),
+    ]),
+  );
+  expect(jobStreak(sharded, "Nightly libFuzzer")).toMatchObject({ runs: 1, failures: 1, current: 0, lastConclusion: "timed_out" });
 });
 
 function fakeExports(byWorkflow: Record<string, unknown[]>, requests: ExportRequest[]) {
@@ -409,4 +436,6 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
   expect(defaultCiTimingsPath({}).endsWith(path.join("matrix-artifacts", "tearleads", "ci-timings.json"))).toBe(true);
   expect(await runCli(["--since", "yesterday"])).toBe(1);
   expect(await runCli(["extra"])).toBe(1);
+  expect(await runCli(["--import", "x.json", "--since", "2026-12-01"])).toBe(1);
+  expect(await runCli(["--import", path.join(tempDir("ci-report-"), "missing.json")])).toBe(1);
 });

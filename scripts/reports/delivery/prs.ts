@@ -29,13 +29,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const TRANSIENT = /HTTP 5\d\d|timed? ?out|timeout/i;
 
 /** Run gh, retrying a transient failure, since GitHub's GraphQL API answers a slow query with a 502. */
-function ghWithRetry(args: string[], attempt = 1): string {
+export function ghWithRetry(args: string[], gh: (args: string[]) => string = runGh, sleep: (ms: number) => void = Bun.sleepSync, attempt = 1): string {
   try {
-    return runGh(args);
+    return gh(args);
   } catch (error) {
     if (attempt >= ATTEMPTS || !TRANSIENT.test(error instanceof Error ? error.message : String(error))) throw error;
-    Bun.sleepSync(2_000 * attempt);
-    return ghWithRetry(args, attempt + 1);
+    sleep(2_000 * attempt);
+    return ghWithRetry(args, gh, sleep, attempt + 1);
   }
 }
 
