@@ -162,7 +162,8 @@ night does not clean during the working day.
 
 Tearleads metrics publish on a nightly schedule (`0 1 * * *`) as a Hermes
 `--no-agent` (`no_agent: true`) cron job running
-`~/.hermes/scripts/tearleads-metrics-nightly.sh` against two dedicated standing
+[`scripts/cron/tearleads-metrics-nightly.sh`](../scripts/cron/tearleads-metrics-nightly.sh)
+against two dedicated standing
 clones (`~/github/matrix-hermes` and `~/github/tearleads-hermes`, with
 `.secrets` [linked](secrets.md#linking-a-clone)) that stay clean on `main`:
 
@@ -236,3 +237,36 @@ scripts, validates the repository, and ships a reviewed pull request through
 - **R2 restore:** recover missing local caches, CI run stores, or probe history
   from private R2 as documented in
   [private R2 mirror and recovery](artifacts.md#private-r2-mirror-and-recovery).
+
+### Hermes cron jobs
+
+The scheduled jobs' scripts and prompts are tracked in
+[`scripts/cron/`](../scripts/cron/), so they are reviewed like any other change
+and survive a lost machine. They run in Hermes's standing clone,
+`~/github/matrix-hermes`; each script finds its workspace from its own location
+and its siblings (`tearleads-hermes`, `matrix-secrets`) next to it. Scripts and
+prompts name secret files but never contain secret values.
+
+| Job | Schedule (America/New_York) | Kind | Source |
+| --- | --- | --- | --- |
+| `matrix weekly health` | `0 9 * * 1` | no-agent script | [`matrix-health.sh`](../scripts/cron/matrix-health.sh) |
+| `matrix nightly space cleanup` | `0 3 * * *`, catch-up off | no-agent script | [`matrix-space-cleanup.sh`](../scripts/cron/matrix-space-cleanup.sh) |
+| `tearleads nightly metrics` | `0 1 * * *` | no-agent script | [`tearleads-metrics-nightly.sh`](../scripts/cron/tearleads-metrics-nightly.sh) |
+| `a2f0 nightly contributions and traffic` | `0 0 * * *` | agent, skill `a2f0-matrix`, workdir the workspace | [`a2f0-nightly-contributions.txt`](../scripts/cron/prompts/a2f0-nightly-contributions.txt) |
+| `tearleads weekly metrics baselines` | `0 4 * * 0` | agent, skills `a2f0-matrix` and `a2f0-tearleads`, workdir the workspace | [`tearleads-weekly-metrics-baselines.txt`](../scripts/cron/prompts/tearleads-weekly-metrics-baselines.txt) |
+
+Hermes runs a job's script only from `~/.hermes/scripts/` and refuses a symlink
+that resolves outside it, so each script job uses a two-line shim there that
+executes the tracked copy:
+
+```sh
+#!/usr/bin/env bash
+exec "$HOME/github/matrix-hermes/scripts/cron/matrix-health.sh" "$@"
+```
+
+A merged change to a script takes effect on the job's next run, once the
+standing clone is fast-forwarded (the nightly metrics job pulls it). An agent
+job stores its prompt in Hermes, so after changing a prompt file, apply it with
+`hermes cron edit <job-id> --prompt "$(cat scripts/cron/prompts/<file>)"`; to
+rebuild a job, `hermes cron create` with the schedule and options in the
+table.
