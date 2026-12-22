@@ -88,6 +88,8 @@ It reports failing repositories by rule and never changes a checkout; see
 [checkout audit](docs/audit.md). `health` rolls status, the audit, discovery,
 and recurring sweep friction into one report of suggested next steps, meant to
 run on a schedule; see [health report](docs/health.md).
+[Bootstrapping Hermes](docs/hermes.md) sets up Hermes and its scheduled jobs on
+a new machine.
 
 `merged-commits` uses authenticated `gh` to read every selected PR's commits,
 without syncing or changing checkouts. `scripts/reports/mergedCommits.ts` is
