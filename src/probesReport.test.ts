@@ -538,7 +538,7 @@ test("pulls remote R2 before invoking collector, forwards flags, validates outpu
   expect(badRemote.objects.size).toBe(0);
 });
 
-test("resolves pinned .mise.toml tools onto PATH with Bun first without invoking mise", () => {
+test("resolves pinned .mise.toml tools onto PATH with Bun first and exports RUSTUP_TOOLCHAIN without invoking mise", () => {
   const dir = tempDir("probes-mise-");
   const repoDir = path.join(dir, "tearleads");
   const miseData = path.join(dir, "mise-data");
@@ -560,8 +560,23 @@ test("resolves pinned .mise.toml tools onto PATH with Bun first without invoking
   });
   expect(resolved.bunBin).toBe(path.join(bunBinDir, "bun"));
   expect(resolved.env.PATH?.split(path.delimiter).slice(0, 3)).toEqual([bunBinDir, rustDir, binaryenBinDir]);
+  expect(resolved.env.RUSTUP_TOOLCHAIN).toBe("1.99.1");
   expect(resolved.env.GIT_DIR).toBeUndefined();
   expect(resolved.env.AGENT_TOOL_REVIEWS_R2_SECRET_ACCESS_KEY).toBeUndefined();
+
+  // `<repoDir>/.mise.toml` rust pin overrides an inherited RUSTUP_TOOLCHAIN.
+  const overridden = resolveMiseToolEnv(repoDir, {
+    MISE_DATA_DIR: miseData,
+    PATH: "/usr/bin:/bin",
+    RUSTUP_TOOLCHAIN: "1.93.0",
+  });
+  expect(overridden.env.RUSTUP_TOOLCHAIN).toBe("1.99.1");
+
+  // Table-form rust pin also exports RUSTUP_TOOLCHAIN.
+  const tableRustRepo = path.join(dir, "table-rust");
+  mkdirSync(tableRustRepo, { recursive: true });
+  writeFileSync(path.join(tableRustRepo, ".mise.toml"), `[tools]\nrust = { version = "1.99.1", profile = "minimal" }\nbun = "1.4.3"\n`, "utf8");
+  expect(resolveMiseToolEnv(tableRustRepo, { MISE_DATA_DIR: miseData, PATH: "/usr/bin" }).env.RUSTUP_TOOLCHAIN).toBe("1.99.1");
 
   // Fails closed when .mise.toml pins a Bun version that is not installed.
   const missingBunRepo = path.join(dir, "missing-bun");
@@ -569,10 +584,12 @@ test("resolves pinned .mise.toml tools onto PATH with Bun first without invoking
   writeFileSync(path.join(missingBunRepo, ".mise.toml"), `[tools]\nbun = "9.9.9"\n`, "utf8");
   expect(() => resolveMiseToolEnv(missingBunRepo, { MISE_DATA_DIR: miseData, PATH: "/usr/bin" })).toThrow("Pinned bun 9.9.9");
 
-  // Falls back cleanly when no .mise.toml exists.
+  // Falls back cleanly when no .mise.toml exists and preserves inherited RUSTUP_TOOLCHAIN when rust is not pinned.
   const fallback = resolveMiseToolEnv(path.join(dir, "missing"), { PATH: "/usr/bin" });
   expect(fallback.bunBin).toBe("bun");
   expect(fallback.env.PATH).toBe("/usr/bin");
+  expect(fallback.env.RUSTUP_TOOLCHAIN).toBeUndefined();
+  expect(resolveMiseToolEnv(path.join(dir, "missing"), { PATH: "/usr/bin", RUSTUP_TOOLCHAIN: "1.93.0" }).env.RUSTUP_TOOLCHAIN).toBe("1.93.0");
 });
 
 test("parses collector receipts and exercises runTearleadsCollector subprocess contract", () => {
