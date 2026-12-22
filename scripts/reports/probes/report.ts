@@ -166,14 +166,15 @@ function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv, pathValue: string): NodeJS
 }
 
 /**
- * Resolve the pinned Bun executable and `PATH` from `<repoDir>/.mise.toml`
- * directly on disk without ever running `mise trust`.
+ * Resolve the pinned Bun executable, `PATH`, and `RUSTUP_TOOLCHAIN` from
+ * `<repoDir>/.mise.toml` directly on disk without ever running `mise trust`.
  */
 export function resolveMiseToolEnv(repoDir: string, baseEnv: NodeJS.ProcessEnv = process.env): { bunBin: string; env: NodeJS.ProcessEnv } {
   const installs = miseInstallsDir(baseEnv);
   const bunDirs: string[] = [];
   const otherDirs: string[] = [];
   let pinnedBun: string | null = null;
+  let pinnedRust: string | null = null;
 
   for (const [name, version] of parseMiseTools(repoDir)) {
     const dirs = toolBinDirs(path.join(installs, miseToolSlug(name), version));
@@ -181,12 +182,14 @@ export function resolveMiseToolEnv(repoDir: string, baseEnv: NodeJS.ProcessEnv =
       pinnedBun = version;
       bunDirs.push(...dirs);
     } else {
+      if (name === "rust") pinnedRust = version;
       otherDirs.push(...dirs);
     }
   }
 
   const existingPath = (baseEnv.PATH ?? "").split(path.delimiter).filter(Boolean);
   const env = sanitizeChildEnv(baseEnv, [...new Set([...bunDirs, ...otherDirs, ...existingPath])].join(path.delimiter));
+  if (pinnedRust) env.RUSTUP_TOOLCHAIN = pinnedRust;
   return { bunBin: findBunExecutable(bunDirs, pinnedBun, repoDir, installs), env };
 }
 
