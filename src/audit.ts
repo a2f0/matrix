@@ -13,11 +13,12 @@ import { supersededGuidance } from "./superseded";
 import { plural } from "./text";
 
 /**
- * The oldest pin the shared guidance supports: 0.1.106 provides
- * `space --ensure`, which every `Disk space` section names, so guidance
- * carries no fallbacks for older pins.
+ * The oldest pin the shared guidance supports: 0.1.107 provides
+ * `space --ensure`, which every `Disk space` section names, and permission
+ * rules that run it without a prompt, so guidance carries no fallbacks for
+ * older pins.
  */
-export const MINIMUM_AGENT_TOOL = "0.1.106";
+export const MINIMUM_AGENT_TOOL = "0.1.107";
 
 /**
  * How long a pin may trail a newer agent-tool release before the remote audit

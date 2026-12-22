@@ -542,11 +542,13 @@ for the user then loses the whole night, even when space comes back minutes
 later. So agents clean up on their own and keep working. Two pieces carry the
 standard:
 
-- `agent-tool space --ensure <GiB> --apply` (agent-tool 0.1.106) returns at
-  once when that much is free. Otherwise it removes caches and build output,
-  never dependencies or source, until it is: the repository's idle worktrees,
-  the repository, sibling clones idle for 8 hours, then developer caches. From
-  a matrix workspace it covers every managed repository's idle clones.
+- `agent-tool space --ensure <GiB> --apply` returns at once when that much is
+  free. Otherwise it removes caches and build output, never dependencies or
+  source, until it is: the repository's idle worktrees, the repository, sibling
+  clones idle for 8 hours, then developer caches. From a matrix workspace it
+  covers every managed repository's idle clones. From 0.1.107 the generated
+  [permission rules](#harness-permissions) allow this one form of `space`
+  without a prompt.
 - The managed `space-cleanup` skill says what to do when that is not enough,
   when no command starts, and what to check afterwards.
 

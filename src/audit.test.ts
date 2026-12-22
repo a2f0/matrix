@@ -184,10 +184,10 @@ describe("audit", () => {
 
   test("checks the agent-tool pin, its minimum, and the producer exemption", () => {
     expect(
-      failures(checkout("range", { "package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "^0.1.106" } }), "agent-tool.json": null }))[
+      failures(checkout("range", { "package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "^0.1.107" } }), "agent-tool.json": null }))[
         "agent-tool-pin"
       ],
-    ).toBe("pin '^0.1.106' is not an exact version; no agent-tool.json");
+    ).toBe("pin '^0.1.107' is not an exact version; no agent-tool.json");
     expect(failures(checkout("old", { "package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "0.1.9" } }) }))["agent-tool-pin"]).toBe(
       `pins 0.1.9, older than ${MINIMUM_AGENT_TOOL}`,
     );

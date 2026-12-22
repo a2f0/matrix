@@ -77,7 +77,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
     // Released long enough ago that a pin without it is past the grace period.
     registryReleases: () => {
       calls.registry++;
-      return { "0.1.21": "2026-01-01T00:00:00.000Z", "0.1.23": "2026-02-01T00:00:00.000Z" };
+      return { [MINIMUM_AGENT_TOOL]: "2026-01-01T00:00:00.000Z", "0.1.123": "2026-02-01T00:00:00.000Z" };
     },
     pushGate: () => ({ status: "none", detail: "no pre-push hook" }),
     strictFreshness: () => [],
