@@ -15,7 +15,7 @@
 # CI, and Delivery data. Prints a short summary delivered by the Hermes
 # no-agent cron job; full logs are kept in
 # ~/.hermes/logs/tearleads-metrics-nightly/ (newest 30 runs).
-set -Eeuo pipefail
+set -euo pipefail
 
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
@@ -26,8 +26,9 @@ export PATH="$BASE_PATH"
 matrix_workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 github_dir="$(dirname "$matrix_workspace")"
 tearleads_repo="$github_dir/tearleads-hermes"
-reader_env="$github_dir/matrix-secrets/tearleads/prod/reviews-reader.env"
-writer_env="$github_dir/matrix-secrets/tearleads/prod/reviews-uploader.env"
+secrets_dir="${MATRIX_SECRETS_DIR:-$github_dir/matrix-secrets}"
+reader_env="$secrets_dir/tearleads/prod/reviews-reader.env"
+writer_env="$secrets_dir/tearleads/prod/reviews-uploader.env"
 
 log_dir="$HOME/.hermes/logs/tearleads-metrics-nightly"
 mkdir -p "$log_dir"
@@ -38,7 +39,23 @@ chmod 600 "$log"
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/tearleads-metrics-nightly-XXXXXX")"
 current_step="startup"
-failed_reported=0
+
+# Report from the EXIT trap rather than an ERR trap: bash 3.2 (macOS
+# /bin/bash) does not run the parent's ERR trap when a subshell such as
+# `( ... ) >>"$log"` fails, and set -E would run an ERR trap inside those
+# subshells, writing the report into the redirected log or report file.
+# Subshells do not inherit the EXIT trap, so this reports once.
+on_exit() {
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "Tearleads nightly metrics FAILED during: $current_step (exit $rc)"
+    echo "Last log lines:"
+    tail -n 20 "$log" || true
+    echo "Full report: $log"
+  fi
+  cleanup
+  exit "$rc"
+}
 
 cleanup() {
   rm -rf -- "$tmp_dir"
@@ -52,20 +69,7 @@ cleanup() {
   done < <(ls -1t "$log_dir"/*.txt 2>/dev/null || true)
 }
 
-on_error() {
-  local rc=$?
-  if [ "$failed_reported" -eq 0 ]; then
-    failed_reported=1
-    echo "Tearleads nightly metrics FAILED during: $current_step (exit $rc)"
-    echo "Last log lines:"
-    tail -n 20 "$log" || true
-    echo "Full report: $log"
-  fi
-  exit "$rc"
-}
-
-trap cleanup EXIT
-trap on_error ERR
+trap on_exit EXIT
 
 bun_bin_for() {
   local repo="$1"
@@ -259,7 +263,7 @@ verify_live_once() {
   local bust
   bust="$(date +%s)-$attempt"
 
-  if ! curl -fsSL -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+  if ! curl -fsSL --connect-timeout 10 --max-time 60 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
       "https://metrics.tearleads.com/?verify=$bust" >"$live_html" 2>>"$log"; then
     echo "live verification attempt $attempt: failed fetching /" >>"$log"
     return 1
@@ -276,7 +280,7 @@ verify_live_once() {
     fi
   done
 
-  if ! curl -fsSL -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+  if ! curl -fsSL --connect-timeout 10 --max-time 60 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
       "https://metrics.tearleads.com/data/index.json?verify=$bust" >"$data_index" 2>>"$log"; then
     echo "live verification attempt $attempt: failed fetching /data/index.json" >>"$log"
     return 1
@@ -289,7 +293,7 @@ verify_live_once() {
   local dataset_path
   while IFS= read -r dataset_path; do
     [ -n "$dataset_path" ] || continue
-    if ! curl -fsSL -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+    if ! curl -fsSL --connect-timeout 10 --max-time 60 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
         "https://metrics.tearleads.com${dataset_path}?verify=$bust" \
         | jq -e 'type == "object"' >/dev/null 2>>"$log"; then
       echo "live verification attempt $attempt: failed validating $dataset_path" >>"$log"
@@ -299,7 +303,7 @@ verify_live_once() {
 
   local badge
   for badge in "${required_badges[@]}"; do
-    if ! curl -fsSL -D "$badge_headers" -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+    if ! curl -fsSL --connect-timeout 10 --max-time 60 -D "$badge_headers" -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
         "https://metrics.tearleads.com${badge}?verify=$bust" >"$badge_body" 2>>"$log"; then
       echo "live verification attempt $attempt: failed fetching $badge" >>"$log"
       return 1

@@ -14,7 +14,12 @@ workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$workspace" || { echo "matrix space cleanup: $workspace not found"; exit 1; }
 
 bun_version="$(sed -n 's/^bun = "\(.*\)"$/\1/p' .mise.toml)"
-export PATH="$HOME/.local/share/mise/installs/bun/$bun_version/bin:$PATH"
+bun_bin="$HOME/.local/share/mise/installs/bun/$bun_version/bin"
+if [ -z "$bun_version" ] || [ ! -x "$bun_bin/bun" ]; then
+  echo "matrix space cleanup: pinned Bun '$bun_version' from $workspace/.mise.toml is not installed at $bun_bin"
+  exit 1
+fi
+export PATH="$bun_bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 # The installed agent-tool must support --siblings/--min-age (>= 0.1.99).
 help="$(bun run --silent space --help 2>&1 || true)"

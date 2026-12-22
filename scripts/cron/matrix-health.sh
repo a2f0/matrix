@@ -7,11 +7,14 @@ set -u
 workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$workspace" || { echo "matrix health: $workspace not found"; exit 1; }
 bun_version="$(sed -n 's/^bun = "\(.*\)"$/\1/p' .mise.toml)"
-export PATH="$HOME/.local/share/mise/installs/bun/$bun_version/bin:$PATH"
-sync_errors="$(mktemp "${TMPDIR:-/tmp}/matrix-health-sync-XXXXXX")"
-if ! bun run --silent sync >/dev/null 2>"$sync_errors"; then
+bun_bin="$HOME/.local/share/mise/installs/bun/$bun_version/bin"
+if [ -z "$bun_version" ] || [ ! -x "$bun_bin/bun" ]; then
+  echo "matrix health: pinned Bun '$bun_version' from $workspace/.mise.toml is not installed at $bun_bin"
+  exit 1
+fi
+export PATH="$bun_bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+if ! bun run --silent sync >/dev/null 2>&1; then
   echo "> \`bun run sync\` reported errors; the not-ready checkouts below show which."
   echo
 fi
-rm -f "$sync_errors"
 bun run --silent health --remote --markdown
