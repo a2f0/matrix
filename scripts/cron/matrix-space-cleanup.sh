@@ -10,7 +10,7 @@
 # in ~/.hermes/logs/matrix-space-cleanup/ (newest 30 runs).
 set -euo pipefail
 
-workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+workspace="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$workspace" || { echo "matrix space cleanup: $workspace not found"; exit 1; }
 
 bun_version="$(sed -n 's/^bun = "\(.*\)"$/\1/p' .mise.toml)"

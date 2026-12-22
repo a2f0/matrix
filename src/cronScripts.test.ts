@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ROOT } from "./cli";
 import { gitIn, gitInit, SPAWNS, tempDir } from "./testFixtures";
 
 const SOURCE = path.join(ROOT, "scripts", "cron");
 const BUN_VERSION = "9.9.9";
-let temporary: string, github: string, home: string, stubLog: string;
+let temporary: string, github: string, home: string, stubLog: string, tools: string;
 
 interface Run {
   status: number | null;
@@ -19,7 +19,11 @@ function writeExecutable(file: string, lines: string[]): void {
   writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o755 });
 }
 
-/** A `bun` stub that records its cwd and arguments, and fails for each `pattern=code` rule in STUB_FAIL. */
+/**
+ * A `bun` stub that records its cwd and arguments, prints the file of each
+ * `pattern=file` rule in STUB_OUT that matches, and fails for each
+ * `pattern=code` rule in STUB_FAIL.
+ */
 const BUN_STUB = [
   "#!/bin/bash",
   `printf '%s|%s\\n' "$(pwd -P)" "$*" >> "$STUB_LOG"`,
@@ -28,10 +32,34 @@ const BUN_STUB = [
   `  *" health "*) echo "HEALTH REPORT" ;;`,
   `  *" space "*) echo "Totals: 1 GB" ;;`,
   "esac",
+  `IFS=';' read -r -a outputs <<< "\${STUB_OUT:-}"`,
+  `for rule in \${outputs[@]+"\${outputs[@]}"}; do`,
+  `  case "$*" in *"\${rule%=*}"*) cat "\${rule##*=}" ;; esac`,
+  "done",
   `IFS=';' read -r -a rules <<< "\${STUB_FAIL:-}"`,
   `for rule in \${rules[@]+"\${rules[@]}"}; do`,
   `  case "$*" in *"\${rule%=*}"*) exit "\${rule##*=}" ;; esac`,
   "done",
+];
+
+/**
+ * A `curl` stub for the live site: it records each URL, serves STUB_SITE's
+ * files by path (the first STUB_STALE requests for / get stale.html), and
+ * writes an SVG content type for -D.
+ */
+const CURL_STUB = [
+  "#!/bin/bash",
+  `headers=""; url=""`,
+  `while [ $# -gt 0 ]; do case "$1" in -D) headers="$2"; shift 2 ;; https://*) url="$1"; shift ;; *) shift ;; esac; done`,
+  `printf 'curl|%s\\n' "\${url%%\\?*}" >> "$STUB_LOG"`,
+  `page="\${url#https://metrics.tearleads.com}"; page="\${page%%\\?*}"`,
+  `if [ "$page" = "/" ]; then`,
+  `  count=$(( $(cat "$STUB_SITE/.root" 2>/dev/null || echo 0) + 1 )); echo "$count" > "$STUB_SITE/.root"`,
+  `  if [ "$count" -le "\${STUB_STALE:-0}" ]; then page="/stale.html"; else page="/index.html"; fi`,
+  "fi",
+  `[ -n "$headers" ] && printf 'content-type: image/svg+xml\\r\\n' > "$headers"`,
+  `[ -f "$STUB_SITE$page" ] || exit 22`,
+  `cat "$STUB_SITE$page"`,
 ];
 
 /** `date +%u` answers STUB_DOW; every other call is the real date. */
@@ -66,7 +94,7 @@ function run(root: string, script: string, env: Record<string, string> = {}): Ru
   writeExecutable(shim, ["#!/usr/bin/env bash", `exec "${path.join(root, "scripts", "cron", script)}" "$@"`]);
   const result = spawnSync(shim, [], {
     cwd: temporary,
-    env: { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: path.join(temporary, "tmp"), STUB_LOG: stubLog, GIT_CONFIG_NOSYSTEM: "1", ...env },
+    env: { HOME: home, PATH: `${tools}:/usr/bin:/bin`, TMPDIR: path.join(temporary, "tmp"), STUB_LOG: stubLog, GIT_CONFIG_NOSYSTEM: "1", ...env },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 25_000,
@@ -97,6 +125,9 @@ beforeEach(() => {
   const bin = path.join(home, ".local", "share", "mise", "installs", "bun", BUN_VERSION, "bin");
   writeExecutable(path.join(bin, "bun"), BUN_STUB);
   writeExecutable(path.join(bin, "date"), DATE_STUB);
+  tools = path.join(temporary, "tools");
+  writeExecutable(path.join(tools, "curl"), CURL_STUB);
+  writeExecutable(path.join(tools, "sleep"), ["#!/bin/bash", `printf 'sleep|%s\\n' "$*" >> "$STUB_LOG"`]);
 });
 
 describe("matrix-health.sh", () => {
@@ -257,6 +288,113 @@ describe("tearleads-metrics-nightly.sh", () => {
         `${tearleads}|deploy --skip-terraform --without-nightly-probes`,
         `${tearleads}|run --silent agent-tool seo probe --page metrics.tearleads.com /`,
       ]);
+    },
+    SPAWNS,
+  );
+
+  test.each([
+    ["a dirty tearleads clone", () => writeFileSync(path.join(tearleads, "stray.txt"), "x\n"), "has local changes; refusing to touch it."],
+    ["a workspace off main", () => gitIn(root, "checkout", "-q", "-b", "other"), "is on branch 'other', expected 'main'"],
+    ["a missing .secrets link", () => rmSync(path.join(tearleads, ".secrets")), "tearleads-hermes/.secrets is missing"],
+    ["missing reader credentials", () => rmSync(reader), "reviews-reader.env is missing or unreadable"],
+  ])(
+    "refuses %s before touching anything",
+    (_name, breakIt, message) => {
+      clones();
+      breakIt();
+      const result = run(root, "tearleads-metrics-nightly.sh");
+      expect(result.status).toBe(1);
+      expect(failures(result.stdout)).toBe(1);
+      expect(result.stdout).toContain("FAILED during: preflight (exit 1)");
+      expect(readFileSync(logs("tearleads-metrics-nightly")[0] ?? "", "utf8")).toContain(message);
+      expect(calls().filter(call => call.includes("reviews sync") || call.includes("deploy"))).toEqual([]);
+    },
+    SPAWNS,
+  );
+
+  /** Report JSON for each stubbed generator, and the live site the curl stub serves. */
+  function feeds(): Record<string, string> {
+    const dir = path.join(temporary, "feeds");
+    const site = path.join(temporary, "site");
+    mkdirSync(path.join(site, "data"), { recursive: true });
+    mkdirSync(path.join(site, "badges"));
+    const json = {
+      sync: { status: "synced", uploaded: 2, alreadyRemote: 1, alreadySynced: 3, totalLocal: 6 },
+      reviews: { generatedAt: "2026-12-22T06:01:02Z", totals: { runs: 9, liveRuns: 7, backfillRuns: 2, matchedPrs: 5 }, repositories: [{}, {}] },
+      ci: { workflows: [{ totalRuns: 4 }, { storedRuns: 3 }], mirroredKeys: ["a"] },
+      delivery: { mergedPrs: 12, firstMergedDate: "2026-01-01", lastMergedDate: "2026-12-21", trafficDays: 14 },
+      probes: { latestStatus: "passed", runCount: 3, latestDate: "2026-12-22", latestRevision: "0123456789abcdef", skipped: false, mirroredR2: true },
+    };
+    mkdirSync(dir);
+    for (const [name, value] of Object.entries(json)) writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(value));
+    const ids = ["pulse-overview", "ts-controls", "tab-epochs", "tab-core", "tab-codebase", "tab-api", "tab-formal", "tab-ci", "tab-reviews"]
+      .concat(["view-lines", "view-health", "section-ci", "section-reviews", "cp-compare-controls", "nightly-probes"])
+      .map(id => `<div id="${id}"></div>`)
+      .join("");
+    writeFileSync(path.join(site, "index.html"), `<p>Generated 2026-12-22 06:01 UTC</p>${ids}`);
+    writeFileSync(path.join(site, "stale.html"), `<p>Generated 2026-12-21 06:01 UTC</p>${ids}`);
+    const datasets = Array.from({ length: 8 }, (_, index) => ({ path: `/data/set${index}.json` }));
+    writeFileSync(path.join(site, "data", "index.json"), JSON.stringify({ schemaVersion: 1, datasets }));
+    for (const { path: dataset } of datasets) writeFileSync(path.join(site, dataset), "{}");
+    for (const badge of ["endpoints", "tla-models", "lean-theorems", "engine-wasm", "ci-p50", "review-runs"]) {
+      writeFileSync(path.join(site, "badges", `${badge}.svg`), "<svg></svg>");
+    }
+    const out = ["reviews sync=sync", "reviews:report=reviews", "ci:report=ci", "delivery:report=delivery", "tearleads:probes=probes"]
+      .map(rule => rule.replace(/=(\w+)$/, (_, name) => `=${path.join(dir, `${name}.json`)}`))
+      .join(";");
+    return { STUB_OUT: out, STUB_SITE: site };
+  }
+
+  test(
+    "publishes, retries a stale edge until the new build is live, and keeps the newest 30 logs",
+    () => {
+      clones();
+      const reports = path.join(home, ".hermes", "logs", "tearleads-metrics-nightly");
+      mkdirSync(reports, { recursive: true });
+      for (let day = 1; day <= 30; day++) {
+        const file = path.join(reports, `2026-01-${String(day).padStart(2, "0")}T010000.txt`);
+        writeFileSync(file, "old\n");
+        utimesSync(file, day * 86_400, day * 86_400);
+      }
+      const result = run(root, "tearleads-metrics-nightly.sh", { ...feeds(), STUB_STALE: "1" });
+      expect(result.status).toBe(0);
+      const report = result.stdout.split("\n");
+      expect(report.slice(0, 8)).toEqual([
+        "Tearleads nightly metrics",
+        "Reviews sync: uploaded 2, alreadyRemote 1, alreadySynced 3, totalLocal 6",
+        "Reviews report: 9 runs (7 live, 2 backfill), 5 PRs across 2 public repos",
+        "CI report: 2 workflows, 7 runs, mirrored 1 R2 keys",
+        "Delivery report: 12 merged PRs (2026-01-01..2026-12-21), 14 traffic days",
+        "Nightly probes: passed (3 runs, latest 2026-12-22 @ 012345678, skipped=false, r2=true)",
+        "Generated: 2026-12-22T06:01:02Z",
+        "Deploy: https://metrics.tearleads.com/ (version v1, 15 sections, 8 datasets, 6 badges verified)",
+      ]);
+      const all = logs("tearleads-metrics-nightly");
+      expect(all).toHaveLength(30);
+      expect(all).not.toContain(path.join(reports, "2026-01-01T010000.txt"));
+      const log = readFileSync(all.find(file => !file.includes("2026-01-")) ?? "", "utf8");
+      expect(log).toContain("live verification attempt 1: missing expected 'Generated 2026-12-22 06:01 UTC'");
+      expect(calls()).toContain("sleep|5");
+      expect(calls().filter(call => call === "curl|https://metrics.tearleads.com/")).toHaveLength(2);
+      expect(calls()).toContain(`${tearleads}|deploy --skip-terraform`);
+    },
+    SPAWNS,
+  );
+
+  test(
+    "rejects a dataset path that is not site-relative",
+    () => {
+      clones();
+      const env = feeds();
+      writeFileSync(
+        path.join(env.STUB_SITE ?? "", "data", "index.json"),
+        JSON.stringify({ schemaVersion: 1, datasets: Array.from({ length: 8 }, () => ({ path: "@evil.example/x.json" })) }),
+      );
+      const result = run(root, "tearleads-metrics-nightly.sh", env);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain("FAILED during: live verification (exit 1)");
+      expect(calls().filter(call => call.includes("evil"))).toEqual([]);
+      expect(calls().filter(call => call === "sleep|5")).toHaveLength(5);
     },
     SPAWNS,
   );

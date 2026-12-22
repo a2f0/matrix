@@ -23,13 +23,14 @@ unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
 BASE_PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH="$BASE_PATH"
 
-matrix_workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+matrix_workspace="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 github_dir="$(dirname "$matrix_workspace")"
 tearleads_repo="$github_dir/tearleads-hermes"
 secrets_dir="${MATRIX_SECRETS_DIR:-$github_dir/matrix-secrets}"
 reader_env="$secrets_dir/tearleads/prod/reviews-reader.env"
 writer_env="$secrets_dir/tearleads/prod/reviews-uploader.env"
 
+umask 077
 log_dir="$HOME/.hermes/logs/tearleads-metrics-nightly"
 mkdir -p "$log_dir"
 chmod 700 "$log_dir"
@@ -197,7 +198,7 @@ if (
     echo "=== nightly hardware probes ==="
     cat "$probes_json"
   } >>"$log"
-  probes_summary="$(jq -r '"\(.latestStatus // "unknown") (\(.runCount // 0) runs, latest \(.latestDate // "none") @ \((.latestRevision // "")[0:9]), skipped=\(.skipped), r2=\(.mirroredR2))"' "$probes_json")"
+  probes_summary="$(jq -r '"\(.latestStatus // "unknown") (\(.runCount // 0) runs, latest \(.latestDate // "none") @ \((.latestRevision // "")[0:9]), skipped=\(.skipped), r2=\(.mirroredR2))"' "$probes_json" 2>/dev/null || echo "succeeded")"
 else
   probes_rc=$?
   echo "WARN: tearleads:probes failed (exit $probes_rc); continuing deploy with --without-nightly-probes" >>"$log"
@@ -293,8 +294,15 @@ verify_live_once() {
   local dataset_path
   while IFS= read -r dataset_path; do
     [ -n "$dataset_path" ] || continue
+    case "$dataset_path" in
+      /*) ;;
+      *)
+        echo "live verification attempt $attempt: dataset path '$dataset_path' is not site-relative" >>"$log"
+        return 1
+        ;;
+    esac
     if ! curl -fsSL --connect-timeout 10 --max-time 60 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
-        "https://metrics.tearleads.com${dataset_path}?verify=$bust" \
+        "https://metrics.tearleads.com${dataset_path}?verify=$bust" 2>>"$log" \
         | jq -e 'type == "object"' >/dev/null 2>>"$log"; then
       echo "live verification attempt $attempt: failed validating $dataset_path" >>"$log"
       return 1

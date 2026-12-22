@@ -4,7 +4,7 @@
 # report. Creates no branches, PRs, or issues. Runs in the matrix clone that
 # holds this script.
 set -u
-workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+workspace="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$workspace" || { echo "matrix health: $workspace not found"; exit 1; }
 bun_version="$(sed -n 's/^bun = "\(.*\)"$/\1/p' .mise.toml)"
 bun_bin="$HOME/.local/share/mise/installs/bun/$bun_version/bin"
