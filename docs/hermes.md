@@ -6,16 +6,24 @@ jobs themselves are described in
 [Hermes cron jobs](health.md#hermes-cron-jobs); their scripts and prompts are
 tracked in [`scripts/cron/`](../scripts/cron/).
 
+There are two paths. Moving from another machine carries Hermes's own state
+(settings, sign-ins, memory, per-repository skills, and the jobs) in a backup
+archive. A fresh machine configures it and creates the jobs from scratch.
+Steps 1 to 3 apply to both.
+
 ## 1. Prerequisites
 
-- GitHub over SSH, as [GitHub over SSH](health.md#github-over-ssh) describes.
-  The cron jobs push and open pull requests unattended, so an HTTPS remote
-  that waits on a keychain prompt stalls them.
-- A GPG signing key whose passphrase gpg-agent caches. The nightly
-  contributions job signs its commits and fails until the key is unlocked
-  after a reboot.
+- GitHub over SSH, as [GitHub over SSH](health.md#github-over-ssh) describes,
+  and `gh auth status` passing. The agent jobs push and open pull requests
+  unattended, so an HTTPS remote that waits on a keychain prompt stalls them.
+- A GPG signing key whose passphrase gpg-agent caches. The agent jobs sign
+  their commits and fail until the key is unlocked after a reboot.
 - The pinned tools under `~/.local/share/mise/installs`: Bun from each clone's
-  `.mise.toml`, plus `jq` and `gh` on `PATH`.
+  `.mise.toml`, and every tool a checkout the agent jobs ship pins (the
+  contributions job names ShellCheck 0.11.0). `jq` and `gh` on `PATH`.
+- A reviewer CLI that agent-tool's review can run (Codex, Claude Code, or
+  `agy`), signed in. Both agent jobs ship through `ship-pr`, which requires an
+  independent review.
 
 ## 2. Clones and secrets
 
@@ -28,27 +36,60 @@ git clone git@github.com:a2f0/matrix.git matrix-hermes
 git clone git@github.com:a2f0/tearleads.git tearleads-hermes
 ```
 
-Restore `~/github/matrix-secrets` from its [backup](secrets.md#backups), then
-link each clone's `.secrets` as [linking a clone](secrets.md#linking-a-clone)
-describes (`tearleads-hermes` needs the `tearleads` project). In
+Restore `~/github/matrix-secrets` from its [backup](secrets.md#backups). Link
+`.secrets` only in `tearleads-hermes`, to the `tearleads` project, as
+[linking a clone](secrets.md#linking-a-clone) describes. matrix reads
+`../matrix-secrets` directly and does not ignore a `.secrets` link, which would
+leave `matrix-hermes` dirty and make every job refuse to run. In
 `~/github/matrix-hermes`, with its pinned Bun first on `PATH`, run
 `bun install --frozen-lockfile`, `bun run sync` and `bun run status`, and in
 `~/github/tearleads-hermes` run `bun install --frozen-lockfile`.
 
-## 3. Install and configure Hermes
+## 3. Install Hermes
 
 ```sh
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+```
+
+Do not start the gateway yet: it is what runs the jobs.
+
+## 4a. Moving from another machine
+
+On the old machine, write a full backup in which every job is paused, so the
+new machine never runs a job the old one also runs:
+
+```sh
+hermes backup --routines-paused -o ~/hermes-move.zip
+```
+
+The archive carries `~/.hermes/.env`, the sign-ins in `auth.json`, settings,
+memory, `SOUL.md`, the per-repository skills under `~/.hermes/skills/repos`
+that the agent jobs load (`a2f0-matrix`, `a2f0-tearleads`), the cron jobs, and
+the shims in `~/.hermes/scripts`. Keep it private and delete it once restored.
+On the new machine:
+
+```sh
+hermes import ~/hermes-move.zip
+hermes doctor
+hermes repo-context sync --apply   # trust this machine's clones
+```
+
+Continue with step 5 and skip step 6: the imported jobs and shims are already
+in place, paused. Once step 7 checks out, pause each job on the old machine
+(`hermes cron pause <job-id>`), then resume it here
+(`hermes cron resume <job-id>`).
+
+## 4b. Setting up a fresh machine
+
+```sh
 hermes setup      # provider sign-in and model
 hermes doctor
 ```
 
-Hermes keeps provider sign-ins in `~/.hermes/auth.json`. A new machine signs
-in again rather than copying them; no API key from this workspace goes into
-`~/.hermes/.env`.
-
-Change settings with `hermes config set <key> <value>`, never by editing
-`~/.hermes/config.yaml`. This workspace's sessions use:
+Hermes keeps provider sign-ins in `~/.hermes/auth.json`; no API key from this
+workspace goes into `~/.hermes/.env`. Change settings with
+`hermes config set <key> <value>`, never by editing `~/.hermes/config.yaml`.
+This workspace's sessions use:
 
 | Key | Value | Why |
 | --- | --- | --- |
@@ -69,16 +110,8 @@ hermes repo-context sync --apply
 
 Run `sync --apply` again after cloning a new checkout. The plugin's own
 [README](https://github.com/a2f0/hermes-repo-context) covers the rest of its
-commands.
-
-## 4. Restore Hermes state
-
-Hermes-only state, such as memory, `SOUL.md`, and the per-repository skills
-under `~/.hermes/skills/repos` that the agent jobs load (`a2f0-matrix`,
-`a2f0-tearleads`), is not in this repository. Carry it over from the old
-machine with `hermes backup` there and `hermes import <zip>` here, before
-creating the jobs. A full backup also carries `.env` and `auth.json`, so keep
-the archive private. Without it, the agent jobs run without those skills.
+commands. A fresh machine has no per-repository skills, so the agent jobs run
+without `a2f0-matrix` and `a2f0-tearleads` until the agent writes them again.
 
 ## 5. Start the gateway
 
@@ -90,7 +123,7 @@ hermes gateway status
 hermes cron status
 ```
 
-With no gateway running, jobs are skipped until it starts.
+While no gateway runs, agent jobs are skipped.
 
 ## 6. Create the cron jobs
 
@@ -137,9 +170,6 @@ Catch-up is off for the space cleanup so a missed night never cleans during the
 working day. The 720-minute grace lets a nightly job that the machine slept
 through run once when it wakes.
 
-When moving jobs from another machine, pause them there first
-(`hermes cron pause <job-id>`) so that the two machines never both run them.
-
 ## 7. Verify
 
 ```sh
@@ -151,8 +181,8 @@ hermes cron runs <job-id>
 
 Test-fire a job from your own terminal. An agent should start
 `hermes cron run` as a background process instead: a foreground command that
-times out kills the run and leaves its status unknown. `bun run health`
-reports this workspace's state once the weekly job has run.
+times out kills the run and leaves its status unknown. Each run's output is
+kept under `~/.hermes/cron/output/`.
 
 ## Keeping it current
 
@@ -160,5 +190,6 @@ Script changes ship as pull requests to `scripts/cron/` and take effect once
 `~/github/matrix-hermes` is fast-forwarded; the nightly metrics job pulls it.
 A prompt change also has to be applied to the stored job with
 `hermes cron edit <job-id> --prompt "$(cat scripts/cron/prompts/<file>)"`.
-For a fast local snapshot of Hermes's own state, run `hermes backup --quick`;
-`hermes backup` without it makes the full archive described above.
+`hermes backup --quick` takes a fast snapshot of Hermes's own state (settings,
+sessions, sign-ins and cron); `hermes backup` without it writes the full
+archive described in step 4a.
