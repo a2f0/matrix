@@ -269,6 +269,5 @@ exec "$HOME/github/matrix-hermes/scripts/cron/matrix-health.sh" "$@"
 A merged change to a script takes effect on the job's next run, once the
 standing clone is fast-forwarded (the nightly metrics job pulls it). An agent
 job stores its prompt in Hermes, so after changing a prompt file, apply it with
-`hermes cron edit <job-id> --prompt "$(cat scripts/cron/prompts/<file>)"`; to
-rebuild a job, `hermes cron create` with the schedule and options in the
-table.
+`hermes cron edit <job-id> --prompt "$(cat scripts/cron/prompts/<file>)"`.
+[Bootstrapping Hermes](hermes.md) sets up a new machine and creates every job.
