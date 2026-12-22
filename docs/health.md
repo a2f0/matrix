@@ -130,6 +130,8 @@ build output (`--builds`), installed dependencies (`--deps`), and machine-wide
 developer caches (`--machine`) only when asked. From a single checkout or any
 other repository, run that checkout's pinned `agent-tool space`; the managed
 [space-cleanup skill](../.claude/skills/space-cleanup/SKILL.md) says how.
+During other work, agents free space without asking, as the
+[disk space standard](tooling.md#disk-space) says.
 
 A suggestion is a proposal. Acting on one is a normal change under the request
 that authorizes it: a sweep for a failing rule, a lesson PR for recurring

@@ -10,8 +10,8 @@ let root: string;
 const RELEASES = {
   "0.1.9": "2026-10-01T00:00:00.000Z",
   [MINIMUM_AGENT_TOOL]: "2026-10-10T00:00:00.000Z",
-  "0.1.22": "2026-10-20T00:00:00.000Z",
-  "0.1.23": "2026-10-27T00:00:00.000Z",
+  "0.1.122": "2026-10-20T00:00:00.000Z",
+  "0.1.123": "2026-10-27T00:00:00.000Z",
 };
 const context: AuditContext = {
   releases: () => RELEASES,
@@ -184,10 +184,10 @@ describe("audit", () => {
 
   test("checks the agent-tool pin, its minimum, and the producer exemption", () => {
     expect(
-      failures(checkout("range", { "package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "^0.1.21" } }), "agent-tool.json": null }))[
+      failures(checkout("range", { "package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "^0.1.106" } }), "agent-tool.json": null }))[
         "agent-tool-pin"
       ],
-    ).toBe("pin '^0.1.21' is not an exact version; no agent-tool.json");
+    ).toBe("pin '^0.1.106' is not an exact version; no agent-tool.json");
     expect(failures(checkout("old", { "package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "0.1.9" } }) }))["agent-tool-pin"]).toBe(
       `pins 0.1.9, older than ${MINIMUM_AGENT_TOOL}`,
     );
@@ -224,7 +224,7 @@ describe("audit", () => {
 
   test("compares the pin with the registry only for remote rules", () => {
     const repo = checkout("current");
-    const expected = `pins ${MINIMUM_AGENT_TOOL}; latest is 0.1.23; 0.1.22 has been out 8 days`;
+    const expected = `pins ${MINIMUM_AGENT_TOOL}; latest is 0.1.123; 0.1.122 has been out 8 days`;
     expect(failures(repo, [], true)["agent-tool-latest"]).toBe(expected);
     expect(failures(repo, ["agent-tool-latest"])["agent-tool-latest"]).toBe(expected);
     expect(() =>
@@ -239,30 +239,30 @@ describe("audit", () => {
 
   test(`lets the agent-tool pin trail newer releases for ${AGENT_TOOL_GRACE_DAYS} days`, () => {
     const latest = checkout("latest", {
-      "package.json": JSON.stringify({ scripts: { "agent:run": "x", "agent:logs": "y" }, devDependencies: { "@a2f0/agent-tool": "0.1.23" } }),
+      "package.json": JSON.stringify({ scripts: { "agent:run": "x", "agent:logs": "y" }, devDependencies: { "@a2f0/agent-tool": "0.1.123" } }),
     });
     const trailing = checkout("trailing", {
-      "package.json": JSON.stringify({ scripts: { "agent:run": "x", "agent:logs": "y" }, devDependencies: { "@a2f0/agent-tool": "0.1.22" } }),
+      "package.json": JSON.stringify({ scripts: { "agent:run": "x", "agent:logs": "y" }, devDependencies: { "@a2f0/agent-tool": "0.1.122" } }),
     });
     const result = audit(root, [latest, trailing], selectRules(["agent-tool-latest"], true), statusOf, context);
     expect(result.ok).toBe(true);
     expect(result.checkouts[0]).toMatchObject({ failed: [], skipped: [] });
     expect(result.checkouts[1]!.skipped).toEqual([
-      { rule: "agent-tool-latest", detail: `pins 0.1.22; latest is 0.1.23; 0.1.23 has been out 1 day, inside the ${AGENT_TOOL_GRACE_DAYS}-day grace` },
+      { rule: "agent-tool-latest", detail: `pins 0.1.122; latest is 0.1.123; 0.1.123 has been out 1 day, inside the ${AGENT_TOOL_GRACE_DAYS}-day grace` },
     ]);
     // The age that counts is the oldest release the pin lacks, so frequent releases cannot keep a pin current forever.
     const later = audit(root, [trailing], selectRules(["agent-tool-latest"], true), statusOf, { ...context, now: new Date("2026-11-03T00:00:00.000Z") });
-    expect(later.checkouts[0]!.failed).toEqual([{ rule: "agent-tool-latest", detail: "pins 0.1.22; latest is 0.1.23; 0.1.23 has been out 7 days" }]);
+    expect(later.checkouts[0]!.failed).toEqual([{ rule: "agent-tool-latest", detail: "pins 0.1.122; latest is 0.1.123; 0.1.123 has been out 7 days" }]);
     // A fresh patch on an older line does not hide a newer release that has been out longer.
     const backport = checkout("backport", {
-      "package.json": JSON.stringify({ scripts: { "agent:run": "x", "agent:logs": "y" }, devDependencies: { "@a2f0/agent-tool": "0.1.20" } }),
+      "package.json": JSON.stringify({ scripts: { "agent:run": "x", "agent:logs": "y" }, devDependencies: { "@a2f0/agent-tool": "0.1.120" } }),
     });
     const backported = audit(root, [backport], selectRules(["agent-tool-latest"], true), statusOf, {
       ...context,
-      releases: () => ({ "0.1.20": "2026-10-01T00:00:00.000Z", "0.1.20-1": "x", "0.1.21": "2026-10-27T00:00:00.000Z", "0.2.0": "2026-10-10T00:00:00.000Z" }),
+      releases: () => ({ "0.1.120": "2026-10-01T00:00:00.000Z", "0.1.120-1": "x", "0.1.121": "2026-10-27T00:00:00.000Z", "0.2.0": "2026-10-10T00:00:00.000Z" }),
       now: context.now,
     });
-    expect(backported.checkouts[0]!.failed).toEqual([{ rule: "agent-tool-latest", detail: "pins 0.1.20; latest is 0.2.0; 0.2.0 has been out 18 days" }]);
+    expect(backported.checkouts[0]!.failed).toEqual([{ rule: "agent-tool-latest", detail: "pins 0.1.120; latest is 0.2.0; 0.2.0 has been out 18 days" }]);
     const typo = checkout("typo", {
       "package.json": JSON.stringify({ scripts: { "agent:run": "x", "agent:logs": "y" }, devDependencies: { "@a2f0/agent-tool": "0.1.230" } }),
     });
@@ -271,10 +271,10 @@ describe("audit", () => {
     ]);
     const undated = audit(root, [trailing], selectRules(["agent-tool-latest"], true), statusOf, {
       ...context,
-      releases: () => ({ "0.1.22": "2026-10-01T00:00:00.000Z", "0.1.23": "soon" }),
+      releases: () => ({ "0.1.122": "2026-10-01T00:00:00.000Z", "0.1.123": "soon" }),
     });
     expect(undated.checkouts[0]!.failed).toEqual([
-      { rule: "agent-tool-latest", detail: "pins 0.1.22; latest is 0.1.23; the registry gives no release time for 0.1.23" },
+      { rule: "agent-tool-latest", detail: "pins 0.1.122; latest is 0.1.123; the registry gives no release time for 0.1.123" },
     ]);
   });
 
@@ -307,6 +307,17 @@ describe("audit", () => {
     expect(
       failures(checkout("paragraph", { "AGENTS.md": "# Guidance\n\nRun `bun run agent:run` and `bun run agent:logs <log>`.\n" }), ["output-capture"]),
     ).toEqual({});
+  });
+
+  test("checks the Disk space section, which names the command and the skill, and the installed skill", () => {
+    const rule = (name: string, files: Record<string, string | null>) => failures(checkout(name, files), ["disk-space"])["disk-space"];
+    expect(rule("disk-adopted", {})).toBeUndefined();
+    expect(rule("disk-unadopted", { "AGENTS.md": "# Guidance\n\n## Output capture\n\nx\n", ".agents/skills/space-cleanup/SKILL.md": null })).toBe(
+      `AGENTS.md has no Disk space section; the space-cleanup skill is not installed; pin @a2f0/agent-tool ${MINIMUM_AGENT_TOOL} or later and run agent-tool skills install --apply`,
+    );
+    expect(rule("disk-waits", { "AGENTS.md": "# Guidance\n\n## Disk space\n\nWhen space is low, wait.\n" })).toBe(
+      "Disk space guidance does not mention space --ensure; Disk space guidance does not mention space-cleanup",
+    );
   });
 
   test("checks the State machines section and the installed skill, which agent-tool itself ships from skills/", () => {
@@ -706,7 +717,7 @@ describe("audit", () => {
     });
     expect(failures(repo)["superseded-guidance"]).toBe(
       [
-        "review-reply-endpoint at AGENTS.md:11 (use agent-tool pr threads reply)",
+        "review-reply-endpoint at AGENTS.md:15 (use agent-tool pr threads reply)",
         "pr-checks-watch at docs/shipping.md:1 (use agent-tool pr checks --wait)",
         "squash-merge-action at docs/shipping.md:3 (use agent-tool pr merge <subject> <reviewed-head> <base-branch>)",
         "push-head-upstream at docs/shipping.md:1 (use agent-tool branch push <reviewed-head> --remote origin)",

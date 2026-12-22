@@ -60,7 +60,7 @@ function write(root: string, files: Record<string, string>): void {
 
 /** The default AGENTS.md and README.md of `checkoutFixture`. */
 export const GUIDANCE =
-  "# Repository guidance\n\n## Output capture\n\nRun `bun run agent:run` and read `bun run agent:logs <log>`.\n\n## State machines\n\nFollow the explicit-state-machines skill.\n";
+  "# Repository guidance\n\n## Output capture\n\nRun `bun run agent:run` and read `bun run agent:logs <log>`.\n\n## State machines\n\nFollow the explicit-state-machines skill.\n\n## Disk space\n\nRun `bun run agent-tool space --ensure 20 --apply` and continue; see the space-cleanup skill.\n";
 export const README = "# demo\n\nA demo project.\n\n## Quick start\n\n```sh\nbun install\n```\n";
 
 let template: string | undefined;
@@ -103,10 +103,15 @@ export function checkoutFixture(directory: string, agentTool: string, files: Rec
     "agent-tool.json": JSON.stringify({ schemaVersion: 1 }),
     ".agent-tool-skills.json": JSON.stringify({
       schemaVersion: 1,
-      files: { ".agents/skills/ship-pr/SKILL.md": "x", ".agents/skills/explicit-state-machines/SKILL.md": "x" },
+      files: {
+        ".agents/skills/ship-pr/SKILL.md": "x",
+        ".agents/skills/explicit-state-machines/SKILL.md": "x",
+        ".agents/skills/space-cleanup/SKILL.md": "x",
+      },
     }),
     ".agents/skills/ship-pr/SKILL.md": "Reply via POST /repos/o/r/pulls/1/comments/2/replies.\n",
     ".agents/skills/explicit-state-machines/SKILL.md": "# Explicit State Machines\n",
+    ".agents/skills/space-cleanup/SKILL.md": "# Space Cleanup\n",
     ".github/workflows/ci.yml": "name: CI\non:\n  push:\n    branches: [main]\n  pull_request:\njobs: {}\n",
     ...files,
   };

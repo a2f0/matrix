@@ -77,11 +77,8 @@ command, add the old spelling to the audit's superseded patterns.
 retro into suggested next steps ([docs/health.md](docs/health.md)); start there
 when a session has no specific task. Acting on a suggestion still needs a
 request that authorizes it. agent-tool installs shared skills in every
-repository: [space-cleanup](.claude/skills/space-cleanup/SKILL.md) for disk
-space, [performance-pass](.claude/skills/performance-pass/SKILL.md) for page
-loads, [optimize-ci](.claude/skills/optimize-ci/SKILL.md) for CI wall-clock
-time, and [deslopify-refactor](.claude/skills/deslopify-refactor/SKILL.md) for
-behavior-preserving simplification (`bun run deslop`). Here,
+repository, such as `performance-pass` for page loads, `optimize-ci` for CI
+time, and `deslopify-refactor` for simplification (`bun run deslop`). Here,
 [merged-commits](skills/merged-commits/SKILL.md) counts original PR commits.
 Before reporting work done, `bun run teardown` must pass.
 
@@ -99,9 +96,9 @@ Before reporting work done, `bun run teardown` must pass.
    [adoption](docs/tooling.md#adoption-and-validation) says which jobs qualify.
    Do not add protection while onboarding. Review its script classes as
    [harness permissions](docs/tooling.md#harness-permissions) describes.
-   Add the `agent:run` and `agent:logs` package scripts and an
-   `Output capture` section in `AGENTS.md`, as
-   [output capture](#output-capture) describes.
+   Add the `agent:run` and `agent:logs` package scripts, and the
+   [output capture](#output-capture), [disk space](#disk-space), and
+   [state machines](#state-machines) sections in `AGENTS.md`.
 3. Write `agent-tool.json` from the repository's real workflow and job names
    and its existing title rules. Read merge rules from both classic branch
    protection (`gh api repos/{owner}/{repo}/branches/{branch}/protection`) and
@@ -114,9 +111,8 @@ Before reporting work done, `bun run teardown` must pass.
    `CLAUDE.md`, `GEMINI.md`, or `.gemini/` files beyond Gemini Code Assist's
    root `config.yaml` and `styleguide.md`. `agy`, Codex, and OpenCode read
    `AGENTS.md`, and so does Claude Code when no `CLAUDE.md` exists: its
-   `instructionFiles` setting defaults to `claude-md-or-agents-md` (verified
-   with 2.1.292). Reviewers may still ask to restore a `CLAUDE.md` import; cite
-   that default and decline the finding.
+   `instructionFiles` setting defaults to `claude-md-or-agents-md`. Reviewers may
+   still ask to restore a `CLAUDE.md` import; cite that default and decline.
    Run the checkout's own hooks and linters over the installed skills before
    committing; managed skills cannot be edited, so exclude their directories
    from a linter that rejects them.
@@ -152,9 +148,8 @@ skills. Preserve documented package-script names as the normal entrypoints.
 
 Every managed repository exposes agent-tool's `run` and `logs` as `agent:run`
 and `agent:logs` package scripts and carries an `Output capture` section in
-`AGENTS.md` adapted from [docs/tooling.md](docs/tooling.md#output-capture)
-(never in a README). Change the shared text there before diverging in one
-repository.
+`AGENTS.md` adapted from [docs/tooling.md](docs/tooling.md#output-capture).
+Change the shared text there before diverging in one repository.
 
 ## Push gates
 
@@ -179,8 +174,7 @@ build.
 ## Screenshots
 
 Screenshots are captured once into `../matrix-artifacts` and shared by every
-clone; capture and check them with the
-[take-screenshots skill](.claude/skills/take-screenshots/SKILL.md)
+clone; capture and check them with the `take-screenshots` skill
 ([docs/artifacts.md](docs/artifacts.md)), never per deploy.
 
 ## Store releases
@@ -197,10 +191,19 @@ port 7001 for every device, so one Maestro run drives this machine at a time,
 whatever its session: check for a running `maestro` before starting one, and
 boot your own simulator or emulator and name it explicitly.
 
+## Disk space
+
+Never stop, wait, or ask because the disk is low or full. Before each heavy
+build or test suite, and whenever a command fails with `No space left on
+device`, run `bun run agent-tool space --ensure 20 --apply` and continue. It
+removes only regenerable caches and build output, so it needs no approval,
+whatever a saved memory about deleting says; give subagents the same rule. When
+it is not enough, follow the `space-cleanup` skill. Every `AGENTS.md` carries
+[this section](docs/tooling.md#disk-space).
+
 ## Search indexing
 
-Repositories that serve websites follow agent-tool's
-[seo-optimization skill](.claude/skills/seo-optimization/SKILL.md):
+Repositories that serve websites follow agent-tool's `seo-optimization` skill:
 non-production hosts are noindexed, production pages carry full metadata. Bring
 a newly onboarded site to it, and change the skill in agent-tool before
 diverging in one repository.
@@ -259,13 +262,11 @@ directories can make delegated agents stop for permission prompts.
    `agent-tool branch create <branch> --base <default-branch> --remote origin`.
    Push the reviewed commit with
    `agent-tool branch push <reviewed-head> --remote origin`.
-   These commands validate refs, avoid local upstream inheritance, and preserve
-   normal hooks. Use the checkout's own pinned CLI; the audit's
-   `agent-tool-pin` rule confirms every pin has these commands. Run the
-   checkout's documented setup before committing so its hooks run. Put its
-   pinned tools from `~/.local/share/mise/installs` first on `PATH` in each
-   command, after any `cd` ([why](docs/sweeps.md#delegate-briefs)); do not run
-   `mise trust`. Commit only the sweep's change.
+   Use the checkout's own pinned CLI. Run its documented setup before committing
+   so its hooks run. Put its pinned tools from `~/.local/share/mise/installs`
+   first on `PATH` in each command, after any `cd`
+   ([why](docs/sweeps.md#delegate-briefs)); do not run `mise trust`. Commit only
+   the sweep's change.
 5. Ship each checkout independently with the `ship-pr` workflow. Use the
    checkout's own pinned agent-tool and `agent-tool.json`, or, when it has none,
    `node_modules/.bin/agent-tool --repo checkouts/<name>` from this workspace.
@@ -332,5 +333,5 @@ without a closing keyword, so one repository's merge does not close the sweep.
 Post each repository's ledger entry on the issue as it ships;
 `bun run sweep report <branch> --markdown` renders the table.
 
-`.ignore` lets ripgrep-based search tools see checkouts from the workspace root;
-scope searches to `checkouts/<name>` when working on one repository.
+`.ignore` lets ripgrep-based tools see checkouts from the root; scope searches
+to `checkouts/<name>` when working on one repository.

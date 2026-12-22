@@ -13,11 +13,11 @@ import { supersededGuidance } from "./superseded";
 import { plural } from "./text";
 
 /**
- * The oldest pin the sweep rules support: 0.1.21 provides `branch create`,
- * `branch push`, `pr checks --wait`, and `repo cleanup` with local pruning, so
- * guidance no longer carries fallbacks for older pins.
+ * The oldest pin the shared guidance supports: 0.1.106 provides
+ * `space --ensure`, which every `Disk space` section names, so guidance
+ * carries no fallbacks for older pins.
  */
-export const MINIMUM_AGENT_TOOL = "0.1.21";
+export const MINIMUM_AGENT_TOOL = "0.1.106";
 
 /**
  * How long a pin may trail a newer agent-tool release before the remote audit
@@ -206,17 +206,15 @@ const STATE_MACHINES_SKILL = "explicit-state-machines";
 /** The first agent-tool release that ships the explicit-state-machines skill and its scanner. */
 const STATE_MACHINES_AGENT_TOOL = "0.1.51";
 
-/** Whether the explicit-state-machines skill ships here (the producer) or is installed as a managed skill. */
-function stateMachinesSkillProblems(checkout: Checkout): string[] {
-  const source = `skills/${STATE_MACHINES_SKILL}/SKILL.md`;
+const SPACE_SKILL = "space-cleanup";
+
+/** Whether an agent-tool skill ships here (the producer) or is installed as a managed skill, which release `since` first ships. */
+function managedSkillProblems(checkout: Checkout, skill: string, since: string): string[] {
+  const source = `skills/${skill}/SKILL.md`;
   if (isProducer(checkout)) return checkout.tracked(source).length > 0 ? [] : [`no tracked ${source}`];
   const files = object(parseObject(checkout.read(".agent-tool-skills.json"))?.files) ?? {};
-  const installed = Object.keys(files).some(file => file.endsWith(`/${STATE_MACHINES_SKILL}/SKILL.md`) && checkout.exists(file));
-  return installed
-    ? []
-    : [
-        `the ${STATE_MACHINES_SKILL} skill is not installed; pin @a2f0/agent-tool ${STATE_MACHINES_AGENT_TOOL} or later and run agent-tool skills install --apply`,
-      ];
+  const installed = Object.keys(files).some(file => file.endsWith(`/${skill}/SKILL.md`) && checkout.exists(file));
+  return installed ? [] : [`the ${skill} skill is not installed; pin @a2f0/agent-tool ${since} or later and run agent-tool skills install --apply`];
 }
 
 /** The lockfile format matrix standardizes on, and the oldest mise release that reads it. */
@@ -496,7 +494,20 @@ export const RULES: readonly Rule[] = [
     summary: "A State machines section in AGENTS.md naming the explicit-state-machines skill, and the skill installed",
     source: "docs/tooling.md#state-machines",
     check: checkout =>
-      problems([...guidanceSectionProblems(checkout.read("AGENTS.md"), "State machines", [STATE_MACHINES_SKILL]), ...stateMachinesSkillProblems(checkout)]),
+      problems([
+        ...guidanceSectionProblems(checkout.read("AGENTS.md"), "State machines", [STATE_MACHINES_SKILL]),
+        ...managedSkillProblems(checkout, STATE_MACHINES_SKILL, STATE_MACHINES_AGENT_TOOL),
+      ]),
+  },
+  {
+    id: "disk-space",
+    summary: "A Disk space section in AGENTS.md telling agents to free space and keep working, and the command and skill it names",
+    source: "docs/tooling.md#disk-space",
+    check: checkout =>
+      problems([
+        ...guidanceSectionProblems(checkout.read("AGENTS.md"), "Disk space", ["space --ensure", SPACE_SKILL]),
+        ...managedSkillProblems(checkout, SPACE_SKILL, MINIMUM_AGENT_TOOL),
+      ]),
   },
   {
     id: "readme-title",

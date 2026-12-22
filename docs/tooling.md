@@ -534,6 +534,42 @@ alone, and how to prove behavior did not change; `agent-tool state-machines`
 lists leads. Reviews flag new implicit machines.
 ```
 
+## Disk space
+
+Parallel agents and Rust builds can fill the disk in an evening, and at zero
+bytes free a harness may be unable to start any command. An agent that waits
+for the user then loses the whole night, even when space comes back minutes
+later. So agents clean up on their own and keep working. Two pieces carry the
+standard:
+
+- `agent-tool space --ensure <GiB> --apply` (agent-tool 0.1.106) returns at
+  once when that much is free. Otherwise it removes caches and build output,
+  never dependencies or source, until it is: the repository's idle worktrees,
+  the repository, sibling clones idle for 8 hours, then developer caches. From
+  a matrix workspace it covers every managed repository's idle clones.
+- The managed `space-cleanup` skill says what to do when that is not enough,
+  when no command starts, and what to check afterwards.
+
+Each repository's `AGENTS.md` has the `Disk space` section below, because it is
+the one text every harness loads before the disk is full. It is the owner's
+standing approval, given on 2026-12-22 after an agent whose private memory told
+it to delete nothing and wait stopped overnight, and it outranks such memories.
+A repository whose builds need more room raises the number. The audit's
+`disk-space` rule checks the section and the skill, and `agent-tool-pin` the
+release. The nightly [scheduled cleanup](health.md#scheduled-runs) skips
+whatever was active in the last 8 hours, so it does not replace this.
+
+```markdown
+## Disk space
+
+Never stop, wait, or ask because the disk is low or full. Before each heavy
+build or test suite, and whenever a command fails with `No space left on
+device`, run `bun run agent-tool space --ensure 20 --apply` and continue. It
+removes only regenerable caches and build output, so it needs no approval,
+whatever a saved memory about deleting says; give subagents the same rule. When
+it is not enough, follow the `space-cleanup` skill.
+```
+
 ## Harness permissions
 
 Agents can work without blanket approval when routine commands run freely and
