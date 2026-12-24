@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Agent workspace for sweeping changes across managed repository checkouts",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "engines": {
     "bun": ">=1.4.2"
   },
@@ -47,11 +47,11 @@
     "lint:branch-name": "agent-tool branch check"
   },
   "devDependencies": {
-    "@a2f0/agent-tool": "0.1.107",
-    "@biomejs/biome": "2.6.4",
-    "@types/bun": "1.4.4",
-    "knip": "6.44.1",
-    "playwright": "1.64.1",
-    "typescript": "7.0.2"
+    "@a2f0/agent-tool": "0.1.109",
+    "@biomejs/biome": "2.6.12",
+    "@types/bun": "1.5.0",
+    "knip": "6.58.0",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2"
   }
 }
