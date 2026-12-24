@@ -837,9 +837,7 @@ export function ungatedCalls(
 
 /** What `agent-tool push-gate check` reports for a checkout, reduced to what the audit needs. */
 export type PushGateResult =
-  | { readonly status: "none"; readonly detail: string }
-  | { readonly status: "conforms" }
-  | { readonly status: "fails"; readonly problems: string[] };
+  { readonly status: "none"; readonly detail: string } | { readonly status: "conforms" } | { readonly status: "fails"; readonly problems: string[] };
 
 /** Whether classic branch protection requires strict status checks; an unprotected branch has none. */
 function classicStrict(repo: string, branch: string, gh: Gh): boolean {

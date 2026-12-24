@@ -427,9 +427,9 @@ Install dependencies before starting omp so project-local binaries are visible.
 omp detects servers from root markers and available binaries; no matrix-wide
 LSP override is needed. Matrix pins TypeScript 7, so omp selects
 `typescript-native` (`tsc --lsp --stdio`) from `node_modules/.bin`, not the
-globally installed `typescript-language-server`. That server remains useful
-for checkouts on TypeScript 6 or earlier. Keep each checkout's pinned compiler;
-do not downgrade it to fit a language server.
+globally installed `typescript-language-server`, which needs TypeScript 6 or
+earlier. Keep each checkout's pinned compiler; do not downgrade it to fit a
+language server.
 
 After installing dependencies in an already-running session, invoke the LSP
 tool with `{"action":"reload","file":"*"}`, then request a hover, definition,
