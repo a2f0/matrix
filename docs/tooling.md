@@ -350,10 +350,10 @@ Point the command at the package, as in
 too. Workspaces add this as a local rule after the standard text.
 
 `bun run sync` updates sources but never installs dependencies, so a
-checkout's `node_modules` can hold an older agent-tool than its pin, and its
-scripts then run that older harness. `bun run status` lists those checkouts in
-`staleInstalls`; run the checkout's documented install before using its
-scripts.
+checkout's `node_modules`—or matrix's own after pulling a pin bump—can hold an
+older agent-tool than its pin, and its scripts then run that older harness.
+`bun run status` lists the workspace (`workspace`) and those checkouts in
+`staleInstalls`; run the documented install before using their scripts.
 
 ### Agent guidance
 

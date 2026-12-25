@@ -3,7 +3,7 @@ import { existsSync, statfsSync, writeSync } from "node:fs";
 import path from "node:path";
 import { type AuditContext, audit, registryReleases, selectRules } from "./audit";
 import { parsePruneReport, type RemoteBranches, readPruneRun, summarizePrune } from "./branches";
-import { type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts } from "./checkouts";
+import { agentToolInstall, type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts } from "./checkouts";
 import { byName, listOwnerRepos, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
 import { type GitTransport, inspectGitTransport } from "./gitTransport";
@@ -492,10 +492,12 @@ const COMMANDS = new Map<string, Handler>([
     "status",
     (args, { root, manifest, output }) => {
       const checkouts = selectRepos(manifest, parseOptions(args, {}, "status").positional).map(statusReader(root, manifest));
+      const workspace = agentToolInstall(root);
       output({
         ready: checkouts.every(checkout => checkout.ready),
+        ...(workspace && { workspace: { agentTool: workspace } }),
         checkouts,
-        staleInstalls: staleInstalls(checkouts),
+        staleInstalls: staleInstalls(checkouts, workspace),
         unmanaged: unmanagedCheckouts(root, manifest.repos),
       });
       return 0;
@@ -548,6 +550,7 @@ const COMMANDS = new Map<string, Handler>([
       const unmanaged = unmanagedCheckouts(root, manifest.repos);
       const health = assessHealth({
         statuses: manifest.repos.map(statusOf),
+        workspaceAgentTool: agentToolInstall(root),
         unmanaged,
         audit: audit(root, manifest.repos, selectRules([], remote), statusOf, auditContext(root, services)),
         retro: retro(root),

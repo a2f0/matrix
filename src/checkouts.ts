@@ -34,7 +34,7 @@ export interface CheckoutStatus {
   readonly error?: string;
 }
 
-interface AgentToolInstall {
+export interface AgentToolInstall {
   readonly pinned: string;
   /** Null when node_modules has no agent-tool package. */
   readonly installed: string | null;
@@ -118,7 +118,7 @@ function packageJson(file: string): Record<string, unknown> | undefined {
 }
 
 /** Sync updates sources but never installs, so node_modules can lag the pin that scripts expect. */
-function agentToolInstall(directory: string): AgentToolInstall | undefined {
+export function agentToolInstall(directory: string): AgentToolInstall | undefined {
   const manifest = packageJson(path.join(directory, "package.json"));
   const pinned = dependency(manifest, AGENT_TOOL);
   if (pinned === undefined) return undefined;
@@ -201,9 +201,12 @@ export function notReady(status: Omit<CheckoutStatus, "ready">): string | undefi
   return undefined;
 }
 
-/** Checkouts whose node_modules hold a different agent-tool than they pin. */
-export function staleInstalls(statuses: CheckoutStatus[]): string[] {
-  return statuses.filter(status => status.agentTool && !status.agentTool.current).map(status => status.repo);
+/** Workspace and checkouts whose node_modules hold a different agent-tool than they pin. */
+export function staleInstalls(statuses: CheckoutStatus[], workspace?: AgentToolInstall): string[] {
+  return [
+    ...(workspace && !workspace.current ? ["workspace"] : []),
+    ...statuses.filter(status => status.agentTool && !status.agentTool.current).map(status => status.repo),
+  ];
 }
 
 /** Entries under checkouts/ that matrix.json does not manage. They are reported, never removed. */

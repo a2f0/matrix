@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MINIMUM_AGENT_TOOL, RULES } from "./audit";
 import { main, parseBaseHealthReport, parsePushGateReport, parseScreenshotLinks, type Services } from "./cli";
@@ -390,6 +390,36 @@ test("status, discover, and deploy-secrets parse options like every other comman
   writes.length = 0;
   expect(main(["discover"], root, undefined, services)).toBe(0);
   expect(JSON.parse(writes.join(""))).toEqual({ applied: false, added: ["a2f0/new"], notDiscovered: [] });
+});
+
+test("status and health report when the workspace's own agent-tool install lags its pin", () => {
+  writeFileSync(path.join(root, "package.json"), `${JSON.stringify({ devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL } })}\n`);
+  const installed = path.join(root, "node_modules", "@a2f0", "agent-tool");
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(path.join(installed, "package.json"), `${JSON.stringify({ version: "0.1.0" })}\n`);
+
+  const statusRun = fakeServices();
+  expect(main(["status", "good"], root, undefined, statusRun.services)).toBe(0);
+  expect(JSON.parse(statusRun.writes.join(""))).toMatchObject({
+    ready: true,
+    workspace: { agentTool: { pinned: MINIMUM_AGENT_TOOL, installed: "0.1.0", current: false } },
+    staleInstalls: ["workspace", "a2f0/good"],
+  });
+
+  const healthRun = fakeServices();
+  expect(main(["health"], root, undefined, healthRun.services)).toBe(0);
+  expect(JSON.parse(healthRun.writes.join(""))).toMatchObject({
+    checkouts: { staleInstalls: ["workspace", "a2f0/good"] },
+  });
+
+  writeFileSync(path.join(installed, "package.json"), `${JSON.stringify({ version: MINIMUM_AGENT_TOOL })}\n`);
+  const currentRun = fakeServices();
+  expect(main(["status", "good"], root, undefined, currentRun.services)).toBe(0);
+  expect(JSON.parse(currentRun.writes.join(""))).toMatchObject({
+    ready: true,
+    workspace: { agentTool: { pinned: MINIMUM_AGENT_TOOL, installed: MINIMUM_AGENT_TOOL, current: true } },
+    staleInstalls: ["a2f0/good"],
+  });
 });
 
 test("dispatches help, and rejects unknown commands and sweep actions", () => {

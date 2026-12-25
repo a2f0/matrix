@@ -221,17 +221,17 @@ A sweep applies one requested change to many checkouts. Coordinate it from a
 session started in this directory; checkouts outside a session's working
 directories can make delegated agents stop for permission prompts.
 
-1. Run `bun run sync`, then `bun run status`. Change only checkouts whose
-   status is `ready`. Report the rest (local changes, another branch, diverged,
-   errors) instead of resetting, stashing, or discarding their state. An
-   untracked `.DS_Store` means that repository lacks the ignore rule from
-   onboarding step 5: ship the rule there instead of deleting the file. A clean
-   checkout left on a renamed former default branch, whose upstream is gone, may
-   switch to the current default with the user's approval; keep the old local
-   branch, and move aside rather than delete files it leaves untracked. Without
-   named targets, a sweep covers every managed checkout where the change applies.
-   Checkouts in `staleInstalls` hold an older agent-tool than they pin; tell
-   their delegates to run the documented install before using any script.
+1. Run `bun run sync`, then `bun run status`. Change only `ready` checkouts.
+   Report the rest (local changes, another branch, diverged, errors) rather than
+   resetting, stashing, or discarding them. An untracked `.DS_Store` means that
+   repo lacks onboarding step 5's ignore rule: ship it instead of deleting the
+   file. A clean checkout left on a renamed former default branch, whose
+   upstream is gone, may switch to the current default with the user's approval;
+   keep the old local branch, and move aside rather than delete files it leaves
+   untracked. Without named targets, a sweep covers every managed checkout where
+   the change applies. Entries in `staleInstalls` lag their agent-tool pin:
+   reinstall here first if `workspace` is listed, and tell stale checkouts'
+   delegates to run their install before any script.
    Choose the sweep branch (step 4) and open its ledger with
    `bun run sweep start <branch> --topic <text> [repo...]`; it starts ready
    checkouts as `pending` and skips the rest with the reason `status` gives.
