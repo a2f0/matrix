@@ -379,3 +379,27 @@ test("surfaces stale unsynced review ledger events in health suggestions and mar
   expect(fresh.suggestions).toEqual([]);
   expect(markdownHealth(fresh)).toContain("- Review sync (tearleads-reviews-prod): 2 pending events, oldest 1h ago.");
 });
+
+test("reports a stale workspace agent-tool install in health suggestions and markdown", () => {
+  const stale = assessHealth({
+    statuses: [status("a2f0/one")],
+    workspaceAgentTool: { pinned: "0.1.109", installed: "0.1.107", current: false },
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+  });
+  expect(stale.ok).toBe(false);
+  expect(stale.checkouts.staleInstalls).toEqual(["workspace"]);
+  expect(stale.suggestions).toEqual(["Reinstall dependencies in workspace; their node_modules hold a different agent-tool than they pin."]);
+  expect(markdownHealth(stale)).toContain("- Checkouts: 1 of 1 ready; stale installs in workspace; no unmanaged entries.");
+
+  const current = assessHealth({
+    statuses: [status("a2f0/one")],
+    workspaceAgentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+  });
+  expect(current.ok).toBe(true);
+  expect(current.checkouts.staleInstalls).toEqual([]);
+});
