@@ -304,6 +304,13 @@ function validSince(since: string | undefined): string | undefined {
 
 const resolved = (value: string | undefined): string | undefined => (value ? path.resolve(value) : undefined);
 
+function defaultRepoDir(repo: string, explicit: string | undefined): string {
+  if (explicit) return path.resolve(explicit);
+  const owner = repo.slice(0, repo.indexOf("/"));
+  if (owner !== "a2f0") throw new Error(`--repo-dir is required for repositories outside 'a2f0/' (got '${repo}').`);
+  return checkoutPath(ROOT, repo);
+}
+
 async function runInner(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -333,7 +340,7 @@ async function runInner(argv: string[]): Promise<number> {
   const missing = values.import?.find(file => !existsSync(file));
   if (missing) throw new Error(`--import file not found: '${missing}'.`);
   const repo = parseRepoArg(values.repo, DEFAULT_CI_REPO);
-  const repoDir = resolved(values["repo-dir"]) ?? checkoutPath(ROOT, repo);
+  const repoDir = defaultRepoDir(repo, values["repo-dir"]);
   const workflows = parseWorkflowFlags(values.workflow, repo);
   assertSafeWorkflowSubset(repo, repoDir, workflows, Boolean(values.out), values["mirror-r2"]);
   const receipt = await generateCiReport({

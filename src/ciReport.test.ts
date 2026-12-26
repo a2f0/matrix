@@ -511,6 +511,10 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
   expect(unverifiedMirror.code).toBe(1);
   expect(unverifiedMirror.stderr).toContain("--mirror-r2 cannot be combined with a partial or unverified --workflow set");
 
+  const foreignNoRepoDir = await captureCliStderr(["--repo", "someone/tearleads", "--out", path.join(emptyCheckout, "foreign.json")]);
+  expect(foreignNoRepoDir.code).toBe(1);
+  expect(foreignNoRepoDir.stderr).toContain("--repo-dir is required for repositories outside 'a2f0/'");
+
   // Generalizing to another public repository discovers .github/workflows/*.yml and scopes R2 keys.
   const otherDir = tempDir("ci-report-other-");
   mkdirSync(path.join(otherDir, ".github", "workflows"), { recursive: true });

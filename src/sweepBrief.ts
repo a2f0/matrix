@@ -1,9 +1,10 @@
-import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { type CheckoutStatus, notReady } from "./checkouts";
 import type { DepsReport, InternalDepEdge } from "./deps";
 import { checkoutPath } from "./manifest";
+import { type PinnedMiseTool, readMiseTools, readRustToolchain } from "./mise";
 import { object, parseObject } from "./packageJson";
 import { loadEntry, loadSweep, PHASE, type SweepStatus, sweepDirectory } from "./sweepLedger";
 import { installNotes } from "./sweeps";
@@ -22,12 +23,6 @@ const COMMITLINT_FILES = [
 export interface BriefBaseHealth {
   readonly status: "green" | "pending" | "no-ci" | "red" | "unknown";
   readonly detail?: string;
-}
-
-interface PinnedTool {
-  readonly tool: string;
-  readonly version: string;
-  readonly binDir: string | null;
 }
 
 interface BriefPolicy {
@@ -53,7 +48,7 @@ interface CheckoutBrief {
   readonly head?: string;
   readonly reinstallRequired: boolean;
   readonly installNotes: string[];
-  readonly tools: PinnedTool[];
+  readonly tools: PinnedMiseTool[];
   readonly pathPrefix: string | null;
   readonly missingTools: string[];
   readonly rustToolchain?: string;
@@ -81,115 +76,6 @@ function readSafe(file: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-function miseToolDirNames(tool: string): string[] {
-  const kebab = tool
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-    .replace(/[^A-Za-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .toLowerCase();
-  const simple = tool.split(/[/:]/).at(-1)?.toLowerCase() ?? kebab;
-  return [...new Set([kebab, tool.toLowerCase(), simple])];
-}
-
-function isExecutableFile(file: string): boolean {
-  try {
-    const stat = statSync(file);
-    if (!stat.isFile()) return false;
-    accessSync(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function dirHasExecutable(dir: string): boolean {
-  try {
-    return readdirSync(dir).some(name => !name.startsWith(".") && isExecutableFile(path.join(dir, name)));
-  } catch {
-    return false;
-  }
-}
-
-function findChildBinDir(versionDir: string): string | null {
-  try {
-    for (const name of readdirSync(versionDir).sort()) {
-      const child = path.join(versionDir, name);
-      if (!statSync(child).isDirectory()) continue;
-      if (existsSync(path.join(child, "bin"))) return path.join(child, "bin");
-      if (dirHasExecutable(child)) return child;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function findBinDirInVersion(versionDir: string): string | null {
-  if (!existsSync(versionDir)) return null;
-  const bin = path.join(versionDir, "bin");
-  if (existsSync(bin)) return bin;
-  return dirHasExecutable(versionDir) ? versionDir : findChildBinDir(versionDir);
-}
-
-function miseInstallsRoot(home: string, env: NodeJS.ProcessEnv = process.env): string {
-  const miseData = env.MISE_DATA_DIR?.trim();
-  if (miseData) return path.join(miseData, "installs");
-  const xdg = env.XDG_DATA_HOME?.trim();
-  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, "mise", "installs");
-  return path.join(home, ".local", "share", "mise", "installs");
-}
-
-function resolveMiseBinDir(home: string, tool: string, version: string, env: NodeJS.ProcessEnv = process.env): string | null {
-  const installsRoot = miseInstallsRoot(home, env);
-  for (const dirName of miseToolDirNames(tool)) {
-    const found = findBinDirInVersion(path.join(installsRoot, dirName, version));
-    if (found) return found;
-  }
-  return null;
-}
-
-function parseToolVersions(value: unknown): string[] {
-  if (typeof value === "string") return value.trim() ? [value.trim()] : [];
-  if (Array.isArray(value)) return value.flatMap(parseToolVersions);
-  const table = object(value);
-  return typeof table?.version === "string" && table.version.trim() ? [table.version.trim()] : [];
-}
-
-function readMiseTools(directory: string, home: string, env: NodeJS.ProcessEnv = process.env): { tools: PinnedTool[]; errors: string[] } {
-  const file = existsSync(path.join(directory, ".mise.toml")) ? ".mise.toml" : existsSync(path.join(directory, "mise.toml")) ? "mise.toml" : undefined;
-  if (!file) return { tools: [], errors: [] };
-  const raw = readSafe(path.join(directory, file));
-  if (raw === undefined) return { tools: [], errors: [`${file} (unreadable)`] };
-  let parsed: Record<string, unknown> | undefined;
-  try {
-    parsed = object(Bun.TOML.parse(raw));
-  } catch {
-    return { tools: [], errors: [`${file} (invalid TOML)`] };
-  }
-  const tools = object(parsed?.tools);
-  if (!tools) return { tools: [], errors: [] };
-  const entries: PinnedTool[] = [];
-  for (const [tool, value] of Object.entries(tools)) {
-    for (const version of parseToolVersions(value)) {
-      entries.push({ tool, version, binDir: resolveMiseBinDir(home, tool, version, env) });
-    }
-  }
-  return { tools: entries, errors: [] };
-}
-
-function readRustToolchain(directory: string, tools: readonly PinnedTool[]): string | undefined {
-  const raw = readSafe(path.join(directory, "rust-toolchain.toml"));
-  if (raw) {
-    try {
-      const channel = object(object(Bun.TOML.parse(raw))?.toolchain)?.channel;
-      if (typeof channel === "string" && channel.trim()) return channel.trim();
-    } catch {
-      // Fall through to .mise.toml rust pin.
-    }
-  }
-  return tools.find(entry => entry.tool === "rust")?.version;
 }
 
 function extractRuleLimit(content: string, ruleName: string): number | null {
@@ -265,7 +151,7 @@ function readOptionalLedger(root: string, branch: string): { topic?: string; iss
   return { topic: sweep.topic, issue: sweep.issue, entries };
 }
 
-function toPathPrefix(tools: readonly PinnedTool[], home: string): string | null {
+function toPathPrefix(tools: readonly PinnedMiseTool[], home: string): string | null {
   const dirs = [...new Set(tools.map(t => t.binDir).filter((dir): dir is string => dir !== null))];
   if (dirs.length === 0) return null;
   const formatted = dirs.map(dir => (dir.startsWith(`${home}/`) ? `$HOME/${dir.slice(home.length + 1)}` : dir));
@@ -312,7 +198,7 @@ function buildOneBrief(
 ): CheckoutBrief {
   const dir = checkoutPath(root, repo);
   const present = status.present && existsSync(dir);
-  const mise = present ? readMiseTools(dir, home, env) : { tools: [], errors: [] };
+  const mise = present ? readMiseTools(dir, env, home) : { tools: [], errors: [] };
   const rustToolchain = present ? readRustToolchain(dir, mise.tools) : undefined;
   const policy = present ? readPolicy(dir) : null;
   const install = installAdvice(status);

@@ -26,12 +26,11 @@ matrix-artifacts/
     repository.json  The GitHub repository that owns the namespace
     .capture.lock    Present while a capture runs
     superseded/      Clones' older captures moved aside by link --supersede
-  reviews/           Pre-aggregated public review summary (not a repo namespace)
-    summary.json     Written atomically by `bun run reviews:report`
-  <project>/         Each a2f0/* namespace can also hold metrics feeds (default: tearleads)
     ci-timings.json  CI aggregates, written atomically by `bun run ci:report [--repo OWNER/NAME]`
     delivery.json    Delivery aggregates, written atomically by `bun run delivery:report [--repo OWNER/NAME]`
-  tearleads/
+  reviews/           Pre-aggregated public review summary (not a repo namespace)
+    summary.json     Written atomically by `bun run reviews:report`
+  tearleads/         Also holds Tearleads' fixed-hardware probe history
     nightly-probes.json  Fixed-hardware probe history, written atomically by `bun run tearleads:probes` (Tearleads' `metrics:nightly-probes` collector)
 ```
 

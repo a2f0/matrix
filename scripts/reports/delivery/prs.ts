@@ -35,6 +35,7 @@ function pageQuery(repo: string, cursor: string | null): string {
   const [owner, name] = repo.split("/");
   const after = cursor ? `, after: ${JSON.stringify(cursor)}` : "";
   return `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+  nameWithOwner
   isPrivate
   pullRequests(states: MERGED, first: ${PAGE_SIZE}, orderBy: { field: CREATED_AT, direction: DESC }${after}) {
     pageInfo { hasNextPage endCursor }
@@ -64,6 +65,9 @@ interface Page {
 function parsePage(repo: string, data: unknown): Page {
   const repository = isRecord(data) ? data.repository : null;
   if (!isRecord(repository)) throw new Error(`GitHub found no repository ${repo}.`);
+  if (typeof repository.nameWithOwner === "string" && repository.nameWithOwner !== repo) {
+    throw new Error(`Repository '${repo}' does not match GitHub's canonical '${repository.nameWithOwner}'; pass --repo ${repository.nameWithOwner}.`);
+  }
   const connection = repository.pullRequests;
   if (!isRecord(connection) || !Array.isArray(connection.nodes) || !isRecord(connection.pageInfo))
     throw new Error(`GitHub returned no pull requests for ${repo}.`);

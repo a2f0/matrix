@@ -67,6 +67,7 @@ describe("buildSweepBriefs", () => {
       deps,
       baseHealth: new Map([["a2f0/dnbm", { status: "red", detail: "CI / verify failing" }]]),
       home,
+      env: {},
     });
 
     expect(report.topic).toBe("Upgrade deps");

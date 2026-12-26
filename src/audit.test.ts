@@ -260,7 +260,7 @@ describe("audit", () => {
     });
     const workflow = checkout("workflow", {
       "package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL } }),
-      ".github/workflows/ci.yml": "steps:\n  - run: bun run agent-tool permissions check\n",
+      ".github/workflows/ci.yml": "on: push\njobs:\n  verify:\n    steps:\n      - run: bun run agent-tool permissions check\n",
     });
     expect(failures(workflow, ["harness-permissions"])).toEqual({});
 
@@ -360,6 +360,28 @@ describe("audit", () => {
       ".github/workflows/core.yml": "name: Core\non: workflow_call\njobs:\n  verify:\n    steps:\n      - run: bun run agents:check\n",
     });
     expect(failures(reusable, ["harness-permissions"])).toEqual({});
+
+    const tagOnly = checkout("tag-only-workflow", {
+      ".github/workflows/ci.yml": null,
+      ".github/workflows/release.yml": "name: Release\non:\n  push:\n    tags: ['v*']\njobs:\n  verify:\n    steps:\n      - run: bun run agents:check\n",
+    });
+    expect(failures(tagOnly, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const malformed = checkout("malformed-workflow", {
+      ".github/workflows/ci.yml": "name: Broken\non: [unterminated\n  - run: bun run agents:check\n",
+    });
+    expect(failures(malformed, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const siblingSource = checkout("sibling-script-source", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: ./scripts/cron/run.sh\n",
+      "scripts/cron/run.sh": '#!/usr/bin/env bash\n. "$script_dir/lib.sh"\n',
+      "scripts/cron/lib.sh": "bun run agent-tool permissions check\n",
+    });
+    expect(failures(siblingSource, ["harness-permissions"])).toEqual({});
   });
 
   test("compares the pin with the registry only for remote rules", () => {
