@@ -91,9 +91,9 @@ earlier ledgers use. Common causes:
 ## Retro
 
 `sweep retro` reads the newest five ledgers, or the branches you name, groups
-provider-specific aliases (such as `codex-quota` or `agy-quota` under
-`reviewer-quota`, and `*-unavailable` under `reviewer-unavailable`), and
-reports:
+provider-specific aliases for `agy`, `claude`, `codex`, and `opencode`
+(`<provider>-quota` under `reviewer-quota`, `<provider>-unavailable` under
+`reviewer-unavailable`), and reports:
 
 - `recurring`: causes seen in at least two repositories or two sweeps, with
   every repository, sweep, and detail, and no resolution recorded since they

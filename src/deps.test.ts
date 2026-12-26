@@ -128,4 +128,41 @@ describe("inspectDeps", () => {
     },
     SPAWNS,
   );
+
+  test(
+    "handles checkouts without package.json, satisfied ranges, newer git pins, selection, and cycles",
+    () => {
+      const root = tempDir("matrix-deps-edges");
+      const noPkg = repoDir(root, "plain");
+      commitFile(noPkg, "README.md", "no package.json\n");
+
+      const libA = repoDir(root, "lib-a");
+      const shaA = commitFile(libA, "package.json", JSON.stringify({ name: "@a2f0/lib-a", version: "1.2.3", dependencies: { "@a2f0/lib-b": "^1.0.0" } }));
+
+      const libB = repoDir(root, "lib-b");
+      commitFile(
+        libB,
+        "package.json",
+        JSON.stringify({
+          name: "@a2f0/lib-b",
+          version: "1.0.5",
+          peerDependencies: { "@a2f0/lib-a": ">=1.0.0" },
+          devDependencies: { "@a2f0/lib-a-git": `git+https://github.com/a2f0/lib-a.git#${shaA}`, "@a2f0/lib-a-tag": "github:a2f0/lib-a#main" },
+        }),
+      );
+
+      const all = ["a2f0/plain", "a2f0/lib-a", "a2f0/lib-b"];
+      const full = inspectDeps(root, all);
+      expect(full.waves).toEqual([["a2f0/plain"]]);
+      expect(full.cycles).toEqual(["a2f0/lib-a", "a2f0/lib-b"]);
+      // Satisfied semver ranges (>=1.0.0, ^1.0.0) and up-to-date git+https SHA are NOT stale; tag spec is ignored.
+      expect(full.staleEdges).toEqual([]);
+      expect(full.edges.find(edge => edge.package === "@a2f0/lib-a-tag")).toBeUndefined();
+
+      const scoped = inspectDeps(root, all, ["a2f0/plain"]);
+      expect(scoped.waves).toEqual([["a2f0/plain"]]);
+      expect(scoped.edges).toEqual([]);
+    },
+    SPAWNS,
+  );
 });

@@ -19,7 +19,7 @@ import { type PushGateResult, strictFreshness } from "./pushGates";
 import { inspectReviewSync, type ReviewSyncHealth } from "./reviewSync";
 import { deployAll, secretsRoot } from "./secrets";
 import { type BriefBaseHealth, buildSweepBriefs, markdownBriefs } from "./sweepBrief";
-import { listSweeps } from "./sweepLedger";
+import { listSweeps, loadSweep, sweepDirectory } from "./sweepLedger";
 import { canonicalCause, knownCauses, recordResolution, retro } from "./sweepRetro";
 import { CANONICAL_REVIEWERS, markdownReport, parseUpdate, recordEntry, startSweep, sweepReport } from "./sweeps";
 import { type AgentToolTeardown, isAgentToolTeardown, teardownAll } from "./teardown";
@@ -496,7 +496,8 @@ const SWEEP_ACTIONS = new Map<string, Handler>([
       const { positional, booleans } = parseOptions(rest, { remote: "boolean", markdown: "boolean" }, "sweep brief");
       const [branch, ...names] = positional;
       usage(branch !== undefined, "Usage: matrix sweep brief <branch> [repo...] [--remote] [--markdown]");
-      const repos = selectRepos(manifest, names);
+      const ledgerDir = sweepDirectory(root, branch!);
+      const repos = names.length > 0 ? selectRepos(manifest, names) : existsSync(ledgerDir) ? loadSweep(root, branch!).sweep.repos : manifest.repos;
       const statusOf = statusReader(root, manifest);
       const deps = inspectDeps(root, manifest.repos, repos);
       let healthMap: Map<string, BriefBaseHealth> | undefined;

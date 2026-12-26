@@ -461,6 +461,8 @@ describe("retro", () => {
   test("normalizes reviewer aliases, canonicalizes provider quota/unavailable causes, and keeps older unresolved recurrences when requested", () => {
     expect(parseUpdate({ reviewer: "Claude-Code" }, {}).reviewer).toBe("claude");
     expect(parseUpdate({ reviewer: "Antigravity" }, {}).reviewer).toBe("agy");
+    // Inherited Object.prototype names must never resolve to functions.
+    expect(parseUpdate({ reviewer: "constructor" }, {}).reviewer).toBe("constructor");
 
     // Sweep 1 (oldest, outside last: 5 window once 5 newer sweeps exist) has an unresolved recurring cause.
     start("chore/s1", ["a2f0/one", "a2f0/two"], 0);

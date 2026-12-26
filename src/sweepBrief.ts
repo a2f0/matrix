@@ -6,6 +6,7 @@ import type { DepsReport, InternalDepEdge } from "./deps";
 import { checkoutPath } from "./manifest";
 import { object, parseObject } from "./packageJson";
 import { loadEntry, loadSweep, sweepDirectory } from "./sweepLedger";
+import { installNotes } from "./sweeps";
 
 const COMMITLINT_FILES = [
   ".commitlintrc.json",
@@ -146,7 +147,7 @@ function parseToolVersion(value: unknown): string | undefined {
 }
 
 function readMiseTools(directory: string, home: string): PinnedTool[] {
-  const raw = readSafe(path.join(directory, ".mise.toml"));
+  const raw = readSafe(path.join(directory, ".mise.toml")) ?? readSafe(path.join(directory, "mise.toml"));
   if (!raw) return [];
   let parsed: Record<string, unknown> | undefined;
   try {
@@ -227,30 +228,21 @@ function readPolicy(directory: string): BriefPolicy {
 }
 
 function installAdvice(status: CheckoutStatus): { required: boolean; notes: string[] } {
-  const notes: string[] = [];
-  if (status.agentTool && !status.agentTool.current) {
-    notes.push(`agent-tool ${status.agentTool.installed ?? "none"} installed, pinned ${status.agentTool.pinned}`);
-  }
-  if (status.install && !status.install.current) {
-    notes.push(status.install.error ?? `bun.lock lags by ${status.install.staleCount} packages`);
-  }
-  return { required: notes.length > 0, notes };
+  const notes = installNotes(status);
+  const lag = Boolean((status.agentTool && !status.agentTool.current) || (status.install && !status.install.current && !status.install.error));
+  return { required: lag, notes };
 }
 
 function readOptionalLedger(root: string, branch: string): { topic?: string; issue?: string; entries: Map<string, { status: string; notes: string[] }> } {
-  try {
-    const dir = sweepDirectory(root, branch);
-    if (!existsSync(path.join(dir, "sweep.json"))) return { entries: new Map() };
-    const { sweep } = loadSweep(root, branch);
-    const entries = new Map<string, { status: string; notes: string[] }>();
-    for (const repo of sweep.repos) {
-      const entry = loadEntry(dir, repo);
-      entries.set(repo, { status: entry.status, notes: entry.notes });
-    }
-    return { topic: sweep.topic, issue: sweep.issue, entries };
-  } catch {
-    return { entries: new Map() };
+  const dir = sweepDirectory(root, branch);
+  if (!existsSync(dir)) return { entries: new Map() };
+  const { sweep } = loadSweep(root, branch);
+  const entries = new Map<string, { status: string; notes: string[] }>();
+  for (const repo of sweep.repos) {
+    const entry = loadEntry(dir, repo);
+    entries.set(repo, { status: entry.status, notes: entry.notes });
   }
+  return { topic: sweep.topic, issue: sweep.issue, entries };
 }
 
 function toPathPrefix(tools: readonly PinnedTool[], home: string): string | null {
@@ -348,8 +340,8 @@ export function buildSweepBriefs(
 
 function formatPolicyLine(policy: BriefPolicy): string {
   const parts: string[] = [];
-  const maxSubject = policy.commitlintSubjectMaxLength ?? policy.branchMaxLength;
-  if (maxSubject !== null) parts.push(`max subject/branch length ${maxSubject}`);
+  if (policy.branchMaxLength !== null) parts.push(`branch max length ${policy.branchMaxLength}`);
+  if (policy.commitlintSubjectMaxLength !== null) parts.push(`commit subject max length ${policy.commitlintSubjectMaxLength}`);
   if (policy.commitlintBodyMaxLineLength !== null) parts.push(`body lines <= ${policy.commitlintBodyMaxLineLength}`);
   if (policy.signatures) parts.push(`signatures: ${policy.signatures}`);
   if (policy.checksTimeoutSeconds !== null) parts.push(`pr checks timeout ${policy.checksTimeoutSeconds}s`);
@@ -362,7 +354,10 @@ function optionalBriefLines(brief: CheckoutBrief): string[] {
   if (brief.pathPrefix) lines.push(`- **Pinned PATH** (after \`cd\`, never \`mise trust\`): \`${brief.pathPrefix}\``);
   if (brief.rustToolchain) lines.push(`- **Rust toolchain**: \`RUSTUP_TOOLCHAIN=${brief.rustToolchain}\``);
   if (brief.missingTools.length > 0) lines.push(`- **Missing mise tools**: ${brief.missingTools.join(", ")}`);
-  if (brief.reinstallRequired) lines.push(`- **Reinstall required**: ${brief.installNotes.join("; ")}`);
+  if (brief.installNotes.length > 0) {
+    const label = brief.reinstallRequired ? "Reinstall required" : "Install notice";
+    lines.push(`- **${label}**: ${brief.installNotes.join("; ")}`);
+  }
   if (brief.upstreamDeps.length > 0) {
     const deps = brief.upstreamDeps.map(dep => `${dep.package} from ${dep.producer} (${dep.pinned}${dep.stale ? `, local ${dep.current}` : ""})`);
     lines.push(`- **Upstream internal deps**: ${deps.join("; ")}`);

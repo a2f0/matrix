@@ -4,8 +4,9 @@ import { git } from "./git";
 import { checkoutPath } from "./manifest";
 import { object, parseObject } from "./packageJson";
 
-const NON_REGISTRY_LOCAL = /^(?:workspace|file|link|portal):/i;
-const GITHUB_SHA_SPEC = /^(?:github:|git\+ssh:\/\/git@github\.com\/|https:\/\/github\.com\/)([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(?:\.git)?#([0-9a-f]{7,40})$/i;
+const NON_REGISTRY_SPEC = /^(?:workspace|file|link|portal|git|git\+[a-z]+|https?|github|gitlab|bitbucket|ssh):/i;
+const GITHUB_SHA_SPEC =
+  /^(?:github:|git\+ssh:\/\/git@github\.com\/|git\+https:\/\/github\.com\/|https:\/\/github\.com\/)?([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(?:\.git)?#([0-9a-f]{7,40})$/i;
 const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
 
 interface InternalProducer {
@@ -151,10 +152,20 @@ function discoverProducers(
     const head = repoHead(dir);
     byRepoLower.set(repo.toLowerCase(), { repo, directory: dir, head });
     const manifests = collectManifests(dir);
+    if (manifests.length === 0) continue;
     manifestsByTarget.set(repo, manifests);
     registerPublishedPackages(repo, dir, head, manifests, byPackage);
   }
   return { byPackage, byRepoLower, manifestsByTarget };
+}
+
+function isNpmPinStale(spec: string, producerVersion: string): boolean {
+  if (spec === producerVersion) return false;
+  try {
+    return !Bun.semver.satisfies(producerVersion, spec);
+  } catch {
+    return true;
+  }
 }
 
 function classifyEdge(
@@ -165,13 +176,13 @@ function classifyEdge(
   byPackage: ReadonlyMap<string, ProducerInfo>,
   byRepoLower: ReadonlyMap<string, { repo: string; directory: string; head: string | null }>,
 ): InternalDepEdge | undefined {
-  if (NON_REGISTRY_LOCAL.test(resolvedSpec)) return undefined;
   const gitMatch = GITHUB_SHA_SPEC.exec(resolvedSpec);
   if (gitMatch) {
     const target = byRepoLower.get(gitMatch[1]!.toLowerCase());
     if (!target || target.repo === consumer || !target.head) return undefined;
     const pinnedSha = gitMatch[2]!.toLowerCase();
     const headLower = target.head.toLowerCase();
+    const behind = commitsBehind(target.directory, pinnedSha, headLower);
     return {
       producer: target.repo,
       consumer,
@@ -181,10 +192,11 @@ function classifyEdge(
       kind: "git",
       current: headLower,
       pinned: pinnedSha,
-      stale: !headLower.startsWith(pinnedSha),
-      commitsBehind: commitsBehind(target.directory, pinnedSha, headLower),
+      stale: behind === null ? !headLower.startsWith(pinnedSha) : behind > 0,
+      commitsBehind: behind,
     };
   }
+  if (NON_REGISTRY_SPEC.test(resolvedSpec) || resolvedSpec.includes("#")) return undefined;
   const producer = byPackage.get(pkgName);
   if (!producer || producer.repo === consumer) return undefined;
   return {
@@ -196,7 +208,7 @@ function classifyEdge(
     kind: "npm",
     current: producer.version,
     pinned: resolvedSpec,
-    stale: resolvedSpec !== producer.version,
+    stale: isNpmPinStale(resolvedSpec, producer.version),
   };
 }
 
@@ -226,6 +238,7 @@ function collectConsumerEdges(
   byPackage: ReadonlyMap<string, ProducerInfo>,
   byRepoLower: ReadonlyMap<string, { repo: string; directory: string; head: string | null }>,
 ): InternalDepEdge[] {
+  if (manifests.length === 0) return [];
   const rootPkg = manifests[0]!.data;
   return manifests.flatMap(record => collectManifestEdges(consumer, rootPkg, record, byPackage, byRepoLower));
 }

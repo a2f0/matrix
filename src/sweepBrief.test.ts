@@ -86,6 +86,8 @@ describe("buildSweepBriefs", () => {
       commitlintSubjectMaxLength: 72,
       commitlintBodyMaxLineLength: 100,
     });
+    expect(brief.ledgerStatus).toBe("pending");
+    expect(brief.ledgerNotes).toEqual(["node_modules holds agent-tool 0.1.107, pinned 0.1.109; run the checkout's install before its scripts"]);
     expect(brief.baseHealth).toEqual({ status: "red", detail: "CI / verify failing" });
 
     const md = markdownBriefs(report);
@@ -93,5 +95,40 @@ describe("buildSweepBriefs", () => {
     expect(md).toContain("RUSTUP_TOOLCHAIN=1.101.0");
     expect(md).toContain("CI / verify failing");
     expect(md).toContain("missingtool@1.0.0");
+    expect(md).toContain("branch max length 50; commit subject max length 72");
+    expect(md).toContain("Ledger notes");
+  });
+
+  test("reads mise.toml fallback, distinguishes broken bun.lock notices, and surfaces corrupt ledgers", () => {
+    const root = tempDir("matrix-brief-mise");
+    gitInit(root);
+    const home = tempDir("matrix-home-mise");
+    executable(path.join(home, ".local/share/mise/installs/bun/1.5.0/bin/bun"));
+
+    const checkoutDir = path.join(root, "checkouts", "plain");
+    mkdirSync(checkoutDir, { recursive: true });
+    writeFileSync(path.join(checkoutDir, "mise.toml"), `[tools]\nbun = "1.5.0"\n`);
+
+    const statusOf = (): CheckoutStatus => ({
+      repo: "a2f0/plain",
+      path: "checkouts/plain",
+      present: true,
+      ready: true,
+      branch: "main",
+      defaultBranch: "main",
+      head: HEAD,
+      changes: 0,
+      ahead: 0,
+      behind: 0,
+      install: { lockfile: "bun.lock", current: false, stale: [], staleCount: 0, error: "could not parse bun.lock: bad" },
+    });
+
+    const report = buildSweepBriefs(root, "chore/no-ledger", ["a2f0/plain"], statusOf, { home });
+    expect(report.checkouts[0]?.pathPrefix).toBe('PATH="$HOME/.local/share/mise/installs/bun/1.5.0/bin:$PATH"');
+    expect(report.checkouts[0]?.reinstallRequired).toBe(false);
+    expect(markdownBriefs(report)).toContain("Install notice**: could not parse bun.lock: bad; repair bun.lock");
+
+    // Invalid branch name throws instead of silently returning an empty ledger.
+    expect(() => buildSweepBriefs(root, "bad..branch", ["a2f0/plain"], statusOf, { home })).toThrow("not a valid branch name");
   });
 });

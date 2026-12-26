@@ -64,20 +64,20 @@ function listResolutions(root: string): Resolution[] {
 }
 
 /** Synonymous provider-specific causes normalized to one shared cause in retro and warnings. */
-const CAUSE_ALIASES: Readonly<Record<string, string>> = {
-  "codex-quota": "reviewer-quota",
-  "agy-quota": "reviewer-quota",
-  "claude-quota": "reviewer-quota",
-  "opencode-quota": "reviewer-quota",
-  "codex-unavailable": "reviewer-unavailable",
-  "agy-unavailable": "reviewer-unavailable",
-  "claude-unavailable": "reviewer-unavailable",
-  "opencode-unavailable": "reviewer-unavailable",
-};
+const CAUSE_ALIASES = new Map<string, string>([
+  ["codex-quota", "reviewer-quota"],
+  ["agy-quota", "reviewer-quota"],
+  ["claude-quota", "reviewer-quota"],
+  ["opencode-quota", "reviewer-quota"],
+  ["codex-unavailable", "reviewer-unavailable"],
+  ["agy-unavailable", "reviewer-unavailable"],
+  ["claude-unavailable", "reviewer-unavailable"],
+  ["opencode-unavailable", "reviewer-unavailable"],
+]);
 
 /** Normalize synonymous provider-specific friction causes so retro groups them together. */
 export function canonicalCause(cause: string): string {
-  return CAUSE_ALIASES[cause] ?? cause;
+  return CAUSE_ALIASES.get(cause) ?? cause;
 }
 
 /** Causes earlier ledgers used, by kind, so a new spelling of an old cause can be caught. */

@@ -27,10 +27,10 @@ export const PULL_REQUEST = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._
 const ISSUE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+#[1-9][0-9]*$/;
 
 export const CANONICAL_REVIEWERS = ["agy", "claude", "codex", "opencode"] as const;
-const REVIEWER_ALIASES: Readonly<Record<string, string>> = {
-  "claude-code": "claude",
-  antigravity: "agy",
-};
+const REVIEWER_ALIASES = new Map<string, string>([
+  ["claude-code", "claude"],
+  ["antigravity", "agy"],
+]);
 
 const TEXT_FIELDS = ["reason", "validation", "deploy", "cleanup"] as const;
 const OID_FIELDS = ["base", "head", "merge"] as const;
@@ -69,7 +69,7 @@ function normalizeReviewer(value: string): string {
   const cleaned = text(value, "reviewer");
   const lower = cleaned.toLowerCase();
   if ((CANONICAL_REVIEWERS as readonly string[]).includes(lower)) return lower;
-  return REVIEWER_ALIASES[lower] ?? cleaned;
+  return REVIEWER_ALIASES.get(lower) ?? cleaned;
 }
 
 /** The single-valued `sweep record` options, each validated by its field's rule. */
@@ -109,7 +109,7 @@ function lockfileNote(lock: CheckoutStatus["install"], pinStale: boolean): strin
   return `node_modules lags bun.lock (${lock.staleCount} stale: ${sample}${more}); run the checkout's install before its scripts`;
 }
 
-function installNotes(status: CheckoutStatus): string[] {
+export function installNotes(status: CheckoutStatus): string[] {
   const notes: string[] = [];
   const pinStale = Boolean(status.agentTool && !status.agentTool.current);
   if (pinStale && status.agentTool) {
