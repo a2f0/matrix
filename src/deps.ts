@@ -4,7 +4,8 @@ import { git } from "./git";
 import { checkoutPath } from "./manifest";
 import { object, parseObject } from "./packageJson";
 
-const NON_REGISTRY_SPEC = /^(?:workspace|file|link|portal|git|git\+[a-z]+|https?|github|gitlab|bitbucket|ssh):/i;
+const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+const NON_REGISTRY_SPEC = /^(?:workspace|file|link|portal|catalog|git|git\+[a-z]+|https?|github|gitlab|bitbucket|ssh):/i;
 const GITHUB_SHA_SPEC =
   /^(?:github:|git\+ssh:\/\/git@github\.com\/|git\+https:\/\/github\.com\/|https:\/\/github\.com\/)?([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(?:\.git)?#([0-9a-f]{7,40})$/i;
 const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
@@ -95,6 +96,7 @@ function resolveCatalog(rootPkg: Record<string, unknown>, spec: string, pkgName:
 }
 
 function repoHead(directory: string): string | null {
+  if (!existsSync(path.join(directory, ".git"))) return null;
   const result = git(directory, ["rev-parse", "HEAD"]);
   return result.status === 0 ? result.stdout.trim() || null : null;
 }
@@ -161,11 +163,23 @@ function discoverProducers(
 
 function isNpmPinStale(spec: string, producerVersion: string): boolean {
   if (spec === producerVersion) return false;
+  if (EXACT_SEMVER.test(spec) && EXACT_SEMVER.test(producerVersion)) {
+    // Consumer pinned ahead of the local producer checkout is not behind.
+    return Bun.semver.order(spec, producerVersion) < 0;
+  }
   try {
     return !Bun.semver.satisfies(producerVersion, spec);
   } catch {
     return true;
   }
+}
+
+function unwrapNpmAlias(pkgName: string, spec: string): { pkgName: string; spec: string } {
+  if (!spec.startsWith("npm:")) return { pkgName, spec };
+  const target = spec.slice(4);
+  const at = target.indexOf("@", 1);
+  if (at <= 0) return { pkgName: target, spec: "*" };
+  return { pkgName: target.slice(0, at), spec: target.slice(at + 1) };
 }
 
 function classifyEdge(
@@ -197,18 +211,19 @@ function classifyEdge(
     };
   }
   if (NON_REGISTRY_SPEC.test(resolvedSpec) || resolvedSpec.includes("#")) return undefined;
-  const producer = byPackage.get(pkgName);
+  const target = unwrapNpmAlias(pkgName, resolvedSpec);
+  const producer = byPackage.get(target.pkgName);
   if (!producer || producer.repo === consumer) return undefined;
   return {
     producer: producer.repo,
     consumer,
-    package: pkgName,
+    package: target.pkgName,
     manifest,
     spec: resolvedSpec,
     kind: "npm",
     current: producer.version,
-    pinned: resolvedSpec,
-    stale: isNpmPinStale(resolvedSpec, producer.version),
+    pinned: target.spec,
+    stale: isNpmPinStale(target.spec, producer.version),
   };
 }
 

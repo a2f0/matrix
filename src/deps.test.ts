@@ -147,7 +147,12 @@ describe("inspectDeps", () => {
           name: "@a2f0/lib-b",
           version: "1.0.5",
           peerDependencies: { "@a2f0/lib-a": ">=1.0.0" },
-          devDependencies: { "@a2f0/lib-a-git": `git+https://github.com/a2f0/lib-a.git#${shaA}`, "@a2f0/lib-a-tag": "github:a2f0/lib-a#main" },
+          devDependencies: {
+            "@a2f0/lib-a-git": `git+https://github.com/a2f0/lib-a.git#${shaA}`,
+            "@a2f0/lib-a-tag": "github:a2f0/lib-a#main",
+            "@a2f0/lib-a-ahead": "npm:@a2f0/lib-a@2.0.0",
+            "@a2f0/lib-a-unresolved": "catalog:missing",
+          },
         }),
       );
 
@@ -155,9 +160,10 @@ describe("inspectDeps", () => {
       const full = inspectDeps(root, all);
       expect(full.waves).toEqual([["a2f0/plain"]]);
       expect(full.cycles).toEqual(["a2f0/lib-a", "a2f0/lib-b"]);
-      // Satisfied semver ranges (>=1.0.0, ^1.0.0) and up-to-date git+https SHA are NOT stale; tag spec is ignored.
+      // Satisfied semver ranges (>=1.0.0, ^1.0.0), ahead exact pin (2.0.0 > 1.2.3), and up-to-date git+https SHA are NOT stale; tag & unresolved catalog are skipped.
       expect(full.staleEdges).toEqual([]);
       expect(full.edges.find(edge => edge.package === "@a2f0/lib-a-tag")).toBeUndefined();
+      expect(full.edges.find(edge => edge.package === "@a2f0/lib-a-unresolved")).toBeUndefined();
 
       const scoped = inspectDeps(root, all, ["a2f0/plain"]);
       expect(scoped.waves).toEqual([["a2f0/plain"]]);

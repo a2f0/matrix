@@ -65,7 +65,7 @@ function pullRequest(value: string): string {
   return value;
 }
 
-function normalizeReviewer(value: string): string {
+export function normalizeReviewer(value: string): string {
   const cleaned = text(value, "reviewer");
   const lower = cleaned.toLowerCase();
   if ((CANONICAL_REVIEWERS as readonly string[]).includes(lower)) return lower;

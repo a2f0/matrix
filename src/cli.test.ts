@@ -353,6 +353,12 @@ test("sweep record warns about a new cause, and resolve quiets a recurring one",
   expect(warnings).toEqual([
     "Note: 'host-load' is a new retry cause; earlier ledgers use machine-load. Reuse one when it names the same cause, so retro can group them.\n",
   ]);
+  warnings.length = 0;
+  expect(await main(["sweep", "record", "chore/two", "good", "--reviewer", "custom-bot", "--fallback", "codex-quota"], root, undefined, services)).toBe(0);
+  expect(warnings).toEqual([
+    "Note: 'custom-bot' is not a canonical reviewer (agy, claude, codex, opencode); use the reviewer harness name so retro tallies stay grouped.\n",
+    "Note: 'codex-quota' is an alias for 'reviewer-quota'; retro groups it under 'reviewer-quota'. Prefer 'reviewer-quota' directly.\n",
+  ]);
 
   const retroOf = async () => {
     const run = fakeServices();

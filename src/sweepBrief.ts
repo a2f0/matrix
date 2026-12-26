@@ -5,7 +5,7 @@ import { type CheckoutStatus, notReady } from "./checkouts";
 import type { DepsReport, InternalDepEdge } from "./deps";
 import { checkoutPath } from "./manifest";
 import { object, parseObject } from "./packageJson";
-import { loadEntry, loadSweep, sweepDirectory } from "./sweepLedger";
+import { loadEntry, loadSweep, PHASE, type SweepStatus, sweepDirectory } from "./sweepLedger";
 import { installNotes } from "./sweeps";
 
 const COMMITLINT_FILES = [
@@ -60,7 +60,7 @@ interface CheckoutBrief {
   readonly policy: BriefPolicy;
   readonly upstreamDeps: Array<{ producer: string; package: string; kind: "npm" | "git"; pinned: string; current: string; stale: boolean }>;
   readonly downstreamConsumers: string[];
-  readonly ledgerStatus?: string;
+  readonly ledgerStatus?: SweepStatus;
   readonly ledgerNotes?: string[];
   readonly baseHealth?: BriefBaseHealth;
 }
@@ -70,6 +70,7 @@ interface SweepBriefReport {
   readonly topic?: string;
   readonly issue?: string;
   readonly waves: string[][];
+  readonly cycles: string[];
   readonly checkouts: CheckoutBrief[];
 }
 
@@ -233,11 +234,11 @@ function installAdvice(status: CheckoutStatus): { required: boolean; notes: stri
   return { required: lag, notes };
 }
 
-function readOptionalLedger(root: string, branch: string): { topic?: string; issue?: string; entries: Map<string, { status: string; notes: string[] }> } {
+function readOptionalLedger(root: string, branch: string): { topic?: string; issue?: string; entries: Map<string, { status: SweepStatus; notes: string[] }> } {
   const dir = sweepDirectory(root, branch);
   if (!existsSync(dir)) return { entries: new Map() };
   const { sweep } = loadSweep(root, branch);
-  const entries = new Map<string, { status: string; notes: string[] }>();
+  const entries = new Map<string, { status: SweepStatus; notes: string[] }>();
   for (const repo of sweep.repos) {
     const entry = loadEntry(dir, repo);
     entries.set(repo, { status: entry.status, notes: entry.notes });
@@ -284,7 +285,7 @@ function buildOneBrief(
   status: CheckoutStatus,
   home: string,
   edges: readonly InternalDepEdge[],
-  ledgerEntry: { status: string; notes: string[] } | undefined,
+  ledgerEntry: { status: SweepStatus; notes: string[] } | undefined,
   health: BriefBaseHealth | undefined,
 ): CheckoutBrief {
   const dir = checkoutPath(root, repo);
@@ -334,6 +335,7 @@ export function buildSweepBriefs(
     ...(ledger.topic && { topic: ledger.topic }),
     ...(ledger.issue && { issue: ledger.issue }),
     waves: options.deps?.waves ?? [repos.slice().sort()],
+    cycles: options.deps?.cycles ?? [],
     checkouts,
   };
 }
@@ -343,7 +345,9 @@ function formatPolicyLine(policy: BriefPolicy): string {
   if (policy.branchMaxLength !== null) parts.push(`branch max length ${policy.branchMaxLength}`);
   if (policy.commitlintSubjectMaxLength !== null) parts.push(`commit subject max length ${policy.commitlintSubjectMaxLength}`);
   if (policy.commitlintBodyMaxLineLength !== null) parts.push(`body lines <= ${policy.commitlintBodyMaxLineLength}`);
+  if (policy.subjectCheck === true) parts.push("conventional subjects enforced");
   if (policy.signatures) parts.push(`signatures: ${policy.signatures}`);
+  if (policy.rejectCoauthors === true) parts.push("no co-author trailers");
   if (policy.checksTimeoutSeconds !== null) parts.push(`pr checks timeout ${policy.checksTimeoutSeconds}s`);
   if (policy.requiredChecks.length > 0) parts.push(`required checks: ${policy.requiredChecks.join(", ")}`);
   return parts.length > 0 ? parts.join("; ") : "default agent-tool policy";
@@ -372,10 +376,14 @@ function formatCheckoutBrief(brief: CheckoutBrief, branch: string): string[] {
     ? `ready on \`${brief.defaultBranch}\` at \`${brief.head?.slice(0, 12) ?? "?"}\``
     : `not ready (${brief.notReadyReason ?? "unknown"})`;
   const lines = [`## ${brief.repo} (\`${brief.path}\`)`, "", `- **State**: ${state}`];
+  if (brief.ledgerStatus) lines.push(`- **Ledger status**: ${brief.ledgerStatus}`);
   if (brief.baseHealth) {
     lines.push(`- **Default-branch CI**: ${brief.baseHealth.status}${brief.baseHealth.detail ? ` (${brief.baseHealth.detail})` : ""}`);
   }
-  lines.push(`- **Branch**: \`agent-tool branch create ${branch} --base ${brief.defaultBranch ?? "main"} --remote origin\``);
+  const activeWork = !brief.ledgerStatus || PHASE[brief.ledgerStatus] === "remaining";
+  if (brief.ready && brief.defaultBranch && activeWork) {
+    lines.push(`- **Branch**: \`agent-tool branch create ${branch} --base ${brief.defaultBranch} --remote origin\``);
+  }
   lines.push(...optionalBriefLines(brief), `- **Policy**: ${formatPolicyLine(brief.policy)}`, "");
   return lines;
 }
@@ -385,11 +393,12 @@ export function markdownBriefs(report: SweepBriefReport): string {
   const header = [`# Sweep briefs: \`${report.branch}\``];
   if (report.topic) header.push("", `Topic: ${report.topic}`);
   if (report.issue) header.push(`Issue: ${report.issue}`);
-  if (report.waves.length > 1) {
+  if (report.waves.length > 1 || report.cycles.length > 0) {
     header.push("", "## Shipping waves", "");
     for (let index = 0; index < report.waves.length; index++) {
       header.push(`${index + 1}. ${report.waves[index]!.join(", ")}`);
     }
+    if (report.cycles.length > 0) header.push("", `Cycles (not placed in waves): ${report.cycles.join(", ")}`);
   }
   header.push("");
   for (const brief of report.checkouts) header.push(...formatCheckoutBrief(brief, report.branch));

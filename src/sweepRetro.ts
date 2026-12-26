@@ -15,7 +15,7 @@ import {
   type Verdict,
   writeJson,
 } from "./sweepLedger";
-import { oneOf, PULL_REQUEST, parseEvent, sweepReport, text } from "./sweeps";
+import { normalizeReviewer, oneOf, PULL_REQUEST, parseEvent, sweepReport, text } from "./sweeps";
 
 /** Resolutions sit beside the ledgers, since one can close a cause seen across many sweeps. */
 function resolutionsDirectory(root: string): string {
@@ -162,10 +162,13 @@ function addEvent(groups: Map<string, CauseGroup>, branch: string, repo: string,
   groups.set(key, group);
 }
 
-/** Count an entry's review verdict and reviewer. */
+/** Count an entry's review verdict and canonical reviewer. */
 function tallyReview(reviews: Retro["reviews"], entry: RepoEntry): void {
   if (entry.verdict) reviews.verdicts[entry.verdict] = (reviews.verdicts[entry.verdict] ?? 0) + 1;
-  if (entry.reviewer) reviews.reviewers[entry.reviewer] = (reviews.reviewers[entry.reviewer] ?? 0) + 1;
+  if (entry.reviewer) {
+    const reviewer = normalizeReviewer(entry.reviewer);
+    reviews.reviewers[reviewer] = (reviews.reviewers[reviewer] ?? 0) + 1;
+  }
 }
 
 /** An entry left pending, in progress, blocked, or with an open PR; undefined once it is done. */
@@ -236,11 +239,12 @@ export function retro(root: string, options: RetroOptions = {}): Retro {
     recurring.push(...older);
     sortRecurrences(recurring);
   }
+  const recurringKeys = new Set(recurring.map(group => `${group.kind}:${group.cause}`));
   return {
     sweeps: reports.map(({ sweep }) => sweep.branch),
     recurring,
     resolved: recurrences.filter(group => recurs(group) && group.resolution),
-    isolated: recurrences.filter(group => !recurs(group)),
+    isolated: recurrences.filter(group => !recurs(group) && !recurringKeys.has(`${group.kind}:${group.cause}`)),
     reviews,
     unfinished,
   };
