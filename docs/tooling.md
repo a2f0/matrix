@@ -149,6 +149,16 @@ required check. Several default branches have no protection or rulesets, and
 there `agent-tool pr merge` is the only gate, so put the check in a job that
 `merge.requiredChecks` names.
 
+When writing `agent-tool.json`, read merge rules from both classic branch
+protection (`gh api repos/{owner}/{repo}/branches/{branch}/protection`) and the
+branch's active ruleset rules
+(`gh api repos/{owner}/{repo}/rules/branches/{branch}`); the ruleset list
+endpoint also returns inactive rulesets and those targeting other branches.
+Leave `merge.requireStrictBaseFreshness` false ([Base freshness](#base-freshness)).
+Before committing newly installed managed skills, run the checkout's own hooks
+and linters over them; exclude managed skill directories from any linter that
+rejects them, rather than editing installed copies.
+
 Preserve branch exemptions and length limits, signature verification modes,
 attribution restrictions, hook ownership, required CI jobs, conditional skip
 rules, and release tags. A common implementation does not require identical
@@ -359,7 +369,8 @@ older agent-tool than its pin, and its scripts then run that older harness.
 
 Each repository's `AGENTS.md` has an `Output capture` section adapted from the
 text below, with the repository's own commands as examples and local rules,
-such as verification reports or hook receipts, after it. An `AGENTS.md`
+such as verification reports or hook receipts, after it. Change the shared text
+here before diverging in one repository. An `AGENTS.md`
 without sections carries the same text as a paragraph. READMEs do not mention
 output capture.
 
