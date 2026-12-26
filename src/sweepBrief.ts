@@ -57,8 +57,8 @@ interface CheckoutBrief {
   readonly pathPrefix: string | null;
   readonly missingTools: string[];
   readonly rustToolchain?: string;
-  readonly policy: BriefPolicy;
-  readonly upstreamDeps: Array<{ producer: string; package: string; kind: "npm" | "git"; pinned: string; current: string; stale: boolean }>;
+  readonly policy: BriefPolicy | null;
+  readonly upstreamDeps: Array<{ producer: string; package: string; manifest: string; kind: "npm" | "git"; pinned: string; current: string; stale: boolean }>;
   readonly downstreamConsumers: string[];
   readonly ledgerStatus?: SweepStatus;
   readonly ledgerNotes?: string[];
@@ -71,6 +71,7 @@ interface SweepBriefReport {
   readonly issue?: string;
   readonly waves: string[][];
   readonly cycles: string[];
+  readonly blockedByCycles: string[];
   readonly checkouts: CheckoutBrief[];
 }
 
@@ -132,8 +133,16 @@ function findBinDirInVersion(versionDir: string): string | null {
   return dirHasExecutable(versionDir) ? versionDir : findChildBinDir(versionDir);
 }
 
-function resolveMiseBinDir(home: string, tool: string, version: string): string | null {
-  const installsRoot = path.join(home, ".local", "share", "mise", "installs");
+function miseInstallsRoot(home: string, env: NodeJS.ProcessEnv = process.env): string {
+  const miseData = env.MISE_DATA_DIR?.trim();
+  if (miseData) return path.join(miseData, "installs");
+  const xdg = env.XDG_DATA_HOME?.trim();
+  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, "mise", "installs");
+  return path.join(home, ".local", "share", "mise", "installs");
+}
+
+function resolveMiseBinDir(home: string, tool: string, version: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const installsRoot = miseInstallsRoot(home, env);
   for (const dirName of miseToolDirNames(tool)) {
     const found = findBinDirInVersion(path.join(installsRoot, dirName, version));
     if (found) return found;
@@ -141,30 +150,33 @@ function resolveMiseBinDir(home: string, tool: string, version: string): string 
   return null;
 }
 
-function parseToolVersion(value: unknown): string | undefined {
-  if (typeof value === "string") return value.trim() || undefined;
+function parseToolVersions(value: unknown): string[] {
+  if (typeof value === "string") return value.trim() ? [value.trim()] : [];
+  if (Array.isArray(value)) return value.flatMap(parseToolVersions);
   const table = object(value);
-  return typeof table?.version === "string" ? table.version.trim() || undefined : undefined;
+  return typeof table?.version === "string" && table.version.trim() ? [table.version.trim()] : [];
 }
 
-function readMiseTools(directory: string, home: string): PinnedTool[] {
-  const raw = readSafe(path.join(directory, ".mise.toml")) ?? readSafe(path.join(directory, "mise.toml"));
-  if (!raw) return [];
+function readMiseTools(directory: string, home: string, env: NodeJS.ProcessEnv = process.env): { tools: PinnedTool[]; errors: string[] } {
+  const file = existsSync(path.join(directory, ".mise.toml")) ? ".mise.toml" : existsSync(path.join(directory, "mise.toml")) ? "mise.toml" : undefined;
+  if (!file) return { tools: [], errors: [] };
+  const raw = readSafe(path.join(directory, file));
+  if (raw === undefined) return { tools: [], errors: [`${file} (unreadable)`] };
   let parsed: Record<string, unknown> | undefined;
   try {
     parsed = object(Bun.TOML.parse(raw));
   } catch {
-    return [];
+    return { tools: [], errors: [`${file} (invalid TOML)`] };
   }
   const tools = object(parsed?.tools);
-  if (!tools) return [];
+  if (!tools) return { tools: [], errors: [] };
   const entries: PinnedTool[] = [];
   for (const [tool, value] of Object.entries(tools)) {
-    const version = parseToolVersion(value);
-    if (!version) continue;
-    entries.push({ tool, version, binDir: resolveMiseBinDir(home, tool, version) });
+    for (const version of parseToolVersions(value)) {
+      entries.push({ tool, version, binDir: resolveMiseBinDir(home, tool, version, env) });
+    }
   }
-  return entries;
+  return { tools: entries, errors: [] };
 }
 
 function readRustToolchain(directory: string, tools: readonly PinnedTool[]): string | undefined {
@@ -182,8 +194,9 @@ function readRustToolchain(directory: string, tools: readonly PinnedTool[]): str
 
 function extractRuleLimit(content: string, ruleName: string): number | null {
   const escaped = ruleName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`["']?${escaped}["']?\\s*:\\s*\\[[^\\]]*,\\s*(\\d+)\\s*\\]`).exec(content);
-  return match ? Number(match[1]) : null;
+  const match = new RegExp(`["']?${escaped}["']?\\s*:\\s*\\[\\s*([012])\\s*,[^\\]]*,\\s*(\\d+)\\s*\\]`).exec(content);
+  if (!match || match[1] === "0") return null;
+  return Number(match[2]);
 }
 
 function readCommitlintLimits(directory: string): { subjectMax: number | null; bodyMaxLine: number | null } {
@@ -202,18 +215,24 @@ function stringList(value: unknown): string[] | null {
   return value.filter((item): item is string => typeof item === "string");
 }
 
-function readPolicy(directory: string): BriefPolicy {
-  const config = parseObject(readSafe(path.join(directory, "agent-tool.json")));
+function parseRequiredChecks(merge: Record<string, unknown> | undefined): string[] {
+  if (!Array.isArray(merge?.requiredChecks)) return [];
+  return merge.requiredChecks.flatMap(entry => {
+    const rec = object(entry);
+    if (typeof rec?.name !== "string") return [];
+    return [typeof rec.workflow === "string" ? `${rec.workflow} / ${rec.name}` : rec.name];
+  });
+}
+
+function readPolicy(directory: string): BriefPolicy | null {
+  const rawConfig = readSafe(path.join(directory, "agent-tool.json"));
+  const config = parseObject(rawConfig);
+  const commitlint = readCommitlintLimits(directory);
+  if (rawConfig !== undefined && !config) return null;
+  if (!config && commitlint.subjectMax === null && commitlint.bodyMaxLine === null) return null;
   const branch = object(config?.branch);
   const commits = object(config?.commits);
   const merge = object(config?.merge);
-  const required = Array.isArray(merge?.requiredChecks)
-    ? merge.requiredChecks.flatMap(entry => {
-        const rec = object(entry);
-        return typeof rec?.name === "string" ? [typeof rec.workflow === "string" ? `${rec.workflow} / ${rec.name}` : rec.name] : [];
-      })
-    : [];
-  const commitlint = readCommitlintLimits(directory);
   return {
     branchMaxLength: typeof branch?.maxLength === "number" ? branch.maxLength : null,
     branchTypes: stringList(branch?.types),
@@ -222,7 +241,7 @@ function readPolicy(directory: string): BriefPolicy {
     rejectCoauthors: typeof commits?.rejectCoauthors === "boolean" ? commits.rejectCoauthors : null,
     checksTimeoutSeconds: typeof merge?.checksTimeoutSeconds === "number" ? merge.checksTimeoutSeconds : null,
     requireStrictBaseFreshness: typeof merge?.requireStrictBaseFreshness === "boolean" ? merge.requireStrictBaseFreshness : null,
-    requiredChecks: required,
+    requiredChecks: parseRequiredChecks(merge),
     commitlintSubjectMaxLength: commitlint.subjectMax,
     commitlintBodyMaxLineLength: commitlint.bodyMaxLine,
   };
@@ -258,12 +277,13 @@ function upstreamFor(repo: string, edges: readonly InternalDepEdge[]): CheckoutB
   const upstream: CheckoutBrief["upstreamDeps"] = [];
   for (const edge of edges) {
     if (edge.consumer !== repo) continue;
-    const key = `${edge.producer}\0${edge.package}`;
+    const key = `${edge.producer}\0${edge.package}\0${edge.manifest}`;
     if (seen.has(key)) continue;
     seen.add(key);
     upstream.push({
       producer: edge.producer,
       package: edge.package,
+      manifest: edge.manifest,
       kind: edge.kind,
       pinned: edge.pinned,
       current: edge.current,
@@ -277,6 +297,7 @@ interface SweepBriefOptions {
   readonly deps?: DepsReport;
   readonly baseHealth?: ReadonlyMap<string, BriefBaseHealth>;
   readonly home?: string;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function buildOneBrief(
@@ -284,15 +305,16 @@ function buildOneBrief(
   repo: string,
   status: CheckoutStatus,
   home: string,
+  env: NodeJS.ProcessEnv,
   edges: readonly InternalDepEdge[],
   ledgerEntry: { status: SweepStatus; notes: string[] } | undefined,
   health: BriefBaseHealth | undefined,
 ): CheckoutBrief {
   const dir = checkoutPath(root, repo);
   const present = status.present && existsSync(dir);
-  const tools = present ? readMiseTools(dir, home) : [];
-  const rustToolchain = present ? readRustToolchain(dir, tools) : undefined;
-  const policy = present ? readPolicy(dir) : readPolicy(path.join(dir, "__missing__"));
+  const mise = present ? readMiseTools(dir, home, env) : { tools: [], errors: [] };
+  const rustToolchain = present ? readRustToolchain(dir, mise.tools) : undefined;
+  const policy = present ? readPolicy(dir) : null;
   const install = installAdvice(status);
   const reason = notReady(status);
   const downstream = [...new Set(edges.filter(edge => edge.producer === repo).map(edge => edge.consumer))].sort();
@@ -306,9 +328,9 @@ function buildOneBrief(
     ...(status.head && { head: status.head }),
     reinstallRequired: install.required,
     installNotes: install.notes,
-    tools,
-    pathPrefix: toPathPrefix(tools, home),
-    missingTools: tools.filter(t => t.binDir === null).map(t => `${t.tool}@${t.version}`),
+    tools: mise.tools,
+    pathPrefix: toPathPrefix(mise.tools, home),
+    missingTools: [...mise.errors, ...mise.tools.filter(t => t.binDir === null).map(t => `${t.tool}@${t.version}`)],
     ...(rustToolchain && { rustToolchain }),
     policy,
     upstreamDeps: upstreamFor(repo, edges),
@@ -327,30 +349,44 @@ export function buildSweepBriefs(
   options: SweepBriefOptions = {},
 ): SweepBriefReport {
   const home = options.home ?? homedir();
+  const env = options.env ?? process.env;
   const ledger = readOptionalLedger(root, branch);
   const edges = options.deps?.edges ?? [];
-  const checkouts = repos.map(repo => buildOneBrief(root, repo, statusOf(repo), home, edges, ledger.entries.get(repo), options.baseHealth?.get(repo)));
+  const checkouts = repos.map(repo => buildOneBrief(root, repo, statusOf(repo), home, env, edges, ledger.entries.get(repo), options.baseHealth?.get(repo)));
   return {
     branch,
     ...(ledger.topic && { topic: ledger.topic }),
     ...(ledger.issue && { issue: ledger.issue }),
     waves: options.deps?.waves ?? [repos.slice().sort()],
     cycles: options.deps?.cycles ?? [],
+    blockedByCycles: options.deps?.blockedByCycles ?? [],
     checkouts,
   };
 }
 
-function formatPolicyLine(policy: BriefPolicy): string {
-  const parts: string[] = [];
-  if (policy.branchMaxLength !== null) parts.push(`branch max length ${policy.branchMaxLength}`);
-  if (policy.commitlintSubjectMaxLength !== null) parts.push(`commit subject max length ${policy.commitlintSubjectMaxLength}`);
-  if (policy.commitlintBodyMaxLineLength !== null) parts.push(`body lines <= ${policy.commitlintBodyMaxLineLength}`);
-  if (policy.subjectCheck === true) parts.push("conventional subjects enforced");
-  if (policy.signatures) parts.push(`signatures: ${policy.signatures}`);
-  if (policy.rejectCoauthors === true) parts.push("no co-author trailers");
-  if (policy.checksTimeoutSeconds !== null) parts.push(`pr checks timeout ${policy.checksTimeoutSeconds}s`);
-  if (policy.requiredChecks.length > 0) parts.push(`required checks: ${policy.requiredChecks.join(", ")}`);
-  return parts.length > 0 ? parts.join("; ") : "default agent-tool policy";
+function policyParts(policy: BriefPolicy): string[] {
+  return [
+    policy.branchMaxLength !== null ? `branch max length ${policy.branchMaxLength}` : null,
+    policy.commitlintSubjectMaxLength !== null ? `commit subject max length ${policy.commitlintSubjectMaxLength}` : null,
+    policy.commitlintBodyMaxLineLength !== null ? `body lines <= ${policy.commitlintBodyMaxLineLength}` : null,
+    policy.subjectCheck === true ? "conventional subjects enforced" : null,
+    policy.signatures ? `signatures: ${policy.signatures}` : null,
+    policy.rejectCoauthors === true ? "no co-author trailers" : null,
+    policy.checksTimeoutSeconds !== null ? `pr checks timeout ${policy.checksTimeoutSeconds}s` : null,
+    policy.requiredChecks.length > 0 ? `required checks: ${policy.requiredChecks.join(", ")}` : null,
+  ].filter((part): part is string => part !== null);
+}
+
+function formatPolicyLine(policy: BriefPolicy | null, present: boolean): string {
+  if (!present) return "unavailable (checkout missing)";
+  if (!policy) return "unreadable (no valid agent-tool.json or commitlint config)";
+  const parts = policyParts(policy);
+  return parts.length > 0 ? parts.join("; ") : "agent-tool.json has no overrides";
+}
+
+function formatUpstreamDep(dep: CheckoutBrief["upstreamDeps"][number]): string {
+  const where = dep.manifest === "package.json" ? "" : ` in ${dep.manifest}`;
+  return `${dep.package}${where} from ${dep.producer} (${dep.pinned}${dep.stale ? `, local ${dep.current}` : ""})`;
 }
 
 function optionalBriefLines(brief: CheckoutBrief): string[] {
@@ -363,8 +399,7 @@ function optionalBriefLines(brief: CheckoutBrief): string[] {
     lines.push(`- **${label}**: ${brief.installNotes.join("; ")}`);
   }
   if (brief.upstreamDeps.length > 0) {
-    const deps = brief.upstreamDeps.map(dep => `${dep.package} from ${dep.producer} (${dep.pinned}${dep.stale ? `, local ${dep.current}` : ""})`);
-    lines.push(`- **Upstream internal deps**: ${deps.join("; ")}`);
+    lines.push(`- **Upstream internal deps**: ${brief.upstreamDeps.map(formatUpstreamDep).join("; ")}`);
   }
   if (brief.downstreamConsumers.length > 0) lines.push(`- **Downstream consumers**: ${brief.downstreamConsumers.join(", ")}`);
   if (brief.ledgerNotes?.length) lines.push(`- **Ledger notes**: ${brief.ledgerNotes.join("; ")}`);
@@ -384,7 +419,18 @@ function formatCheckoutBrief(brief: CheckoutBrief, branch: string): string[] {
   if (brief.ready && brief.defaultBranch && activeWork) {
     lines.push(`- **Branch**: \`agent-tool branch create ${branch} --base ${brief.defaultBranch} --remote origin\``);
   }
-  lines.push(...optionalBriefLines(brief), `- **Policy**: ${formatPolicyLine(brief.policy)}`, "");
+  lines.push(...optionalBriefLines(brief), `- **Policy**: ${formatPolicyLine(brief.policy, brief.present)}`, "");
+  return lines;
+}
+
+function formatWavesSection(report: SweepBriefReport): string[] {
+  if (report.waves.length <= 1 && report.cycles.length === 0 && report.blockedByCycles.length === 0) return [];
+  const lines = ["", "## Shipping waves", ""];
+  for (let index = 0; index < report.waves.length; index++) {
+    lines.push(`${index + 1}. ${report.waves[index]!.join(", ")}`);
+  }
+  if (report.cycles.length > 0) lines.push("", `Cycles (not placed in waves): ${report.cycles.join(", ")}`);
+  if (report.blockedByCycles.length > 0) lines.push("", `Blocked downstream of cycles: ${report.blockedByCycles.join(", ")}`);
   return lines;
 }
 
@@ -393,14 +439,7 @@ export function markdownBriefs(report: SweepBriefReport): string {
   const header = [`# Sweep briefs: \`${report.branch}\``];
   if (report.topic) header.push("", `Topic: ${report.topic}`);
   if (report.issue) header.push(`Issue: ${report.issue}`);
-  if (report.waves.length > 1 || report.cycles.length > 0) {
-    header.push("", "## Shipping waves", "");
-    for (let index = 0; index < report.waves.length; index++) {
-      header.push(`${index + 1}. ${report.waves[index]!.join(", ")}`);
-    }
-    if (report.cycles.length > 0) header.push("", `Cycles (not placed in waves): ${report.cycles.join(", ")}`);
-  }
-  header.push("");
+  header.push(...formatWavesSection(report), "");
   for (const brief of report.checkouts) header.push(...formatCheckoutBrief(brief, report.branch));
   return header.join("\n");
 }

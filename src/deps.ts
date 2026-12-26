@@ -36,9 +36,14 @@ export interface DepsReport {
   readonly producers: InternalProducer[];
   readonly edges: InternalDepEdge[];
   readonly staleEdges: InternalDepEdge[];
-  /** Topological shipping order over selected managed repositories (producers before consumers). */
+  /** Topological shipping order over present selected managed repositories (producers before consumers). */
   readonly waves: string[][];
+  /** Repositories that belong to a dependency cycle. */
   readonly cycles: string[];
+  /** Acyclic repositories blocked downstream of a dependency cycle. */
+  readonly blockedByCycles: string[];
+  /** Selected repositories whose checkout directory is missing locally. */
+  readonly missing: string[];
 }
 
 interface PackageRecord {
@@ -206,11 +211,15 @@ function classifyEdge(
       kind: "git",
       current: headLower,
       pinned: pinnedSha,
-      stale: behind === null ? !headLower.startsWith(pinnedSha) : behind > 0,
+      // When the pinned commit is not in the local producer clone (commitsBehind === null),
+      // do not mark stale so an unfetched producer never looks like a downgrade request.
+      stale: behind !== null && behind > 0,
       commitsBehind: behind,
     };
   }
-  if (NON_REGISTRY_SPEC.test(resolvedSpec) || resolvedSpec.includes("#")) return undefined;
+  if (NON_REGISTRY_SPEC.test(resolvedSpec) || resolvedSpec.includes("#") || /^[./]/.test(resolvedSpec) || /^[^@/]+\/[^@/]+$/.test(resolvedSpec)) {
+    return undefined;
+  }
   const target = unwrapNpmAlias(pkgName, resolvedSpec);
   const producer = byPackage.get(target.pkgName);
   if (!producer || producer.repo === consumer) return undefined;
@@ -272,7 +281,24 @@ function buildAdjacency(nodes: readonly string[], edges: readonly InternalDepEdg
   return { inDegree, outgoing };
 }
 
-function computeWaves(nodes: readonly string[], edges: readonly InternalDepEdge[]): { waves: string[][]; cycles: string[] } {
+function neighborsIn(node: string, allowed: ReadonlySet<string>, outgoing: ReadonlyMap<string, Set<string>>): string[] {
+  return [...(outgoing.get(node) ?? [])].filter(next => allowed.has(next));
+}
+
+function canReachSelf(start: string, allowed: ReadonlySet<string>, outgoing: ReadonlyMap<string, Set<string>>): boolean {
+  const visited = new Set<string>();
+  const queue = neighborsIn(start, allowed, outgoing);
+  while (queue.length > 0) {
+    const node = queue.shift()!;
+    if (node === start) return true;
+    if (visited.has(node)) continue;
+    visited.add(node);
+    queue.push(...neighborsIn(node, allowed, outgoing).filter(next => !visited.has(next)));
+  }
+  return false;
+}
+
+function computeWaves(nodes: readonly string[], edges: readonly InternalDepEdge[]): { waves: string[][]; cycles: string[]; blockedByCycles: string[] } {
   const { inDegree, outgoing } = buildAdjacency(nodes, edges);
   const waves: string[][] = [];
   const placed = new Set<string>();
@@ -288,7 +314,11 @@ function computeWaves(nodes: readonly string[], edges: readonly InternalDepEdge[
       for (const next of outgoing.get(node) ?? []) inDegree.set(next, (inDegree.get(next) ?? 1) - 1);
     }
   }
-  return { waves, cycles: nodes.filter(node => !placed.has(node)).sort() };
+  const unplaced = new Set(nodes.filter(node => !placed.has(node)));
+  const cycles = [...unplaced].filter(node => canReachSelf(node, unplaced, outgoing)).sort();
+  const cycleSet = new Set(cycles);
+  const blockedByCycles = [...unplaced].filter(node => !cycleSet.has(node)).sort();
+  return { waves, cycles, blockedByCycles };
 }
 
 function compareEdges(left: InternalDepEdge, right: InternalDepEdge): number {
@@ -339,13 +369,17 @@ export function inspectDeps(root: string, allRepos: readonly string[], selectedR
     }))
     .sort((left, right) => left.repo.localeCompare(right.repo) || left.package.localeCompare(right.package));
 
-  const { waves, cycles } = computeWaves(selected, allEdges);
+  const missing = selected.filter(repo => !existsSync(checkoutPath(root, repo))).sort();
+  const presentSelected = selected.filter(repo => existsSync(checkoutPath(root, repo)));
+  const { waves, cycles, blockedByCycles } = computeWaves(presentSelected, allEdges);
   return {
     producers,
     edges: filteredEdges,
     staleEdges: filteredEdges.filter(edge => edge.stale),
     waves,
     cycles,
+    blockedByCycles,
+    missing,
   };
 }
 
@@ -357,32 +391,40 @@ function formatPin(edge: InternalDepEdge): string {
   return `${edge.pinned} vs ${edge.current}`;
 }
 
+function producerTableLines(producers: readonly InternalProducer[]): string[] {
+  if (producers.length === 0) return ["No internal published packages found."];
+  return [
+    "| Producer | Package | Version | Consumers |",
+    "| --- | --- | --- | --- |",
+    ...producers.map(producer => `| ${producer.repo} | ${producer.package} | ${producer.version} | ${producer.consumers.join(", ")} |`),
+  ];
+}
+
+function staleTableLines(staleEdges: readonly InternalDepEdge[], missingCount: number): string[] {
+  if (staleEdges.length === 0) {
+    return [
+      missingCount > 0
+        ? "No stale internal pins found among present checkouts (missing checkouts were not inspected)."
+        : "All internal pins match their local producer checkout.",
+    ];
+  }
+  return [
+    "| Consumer | Manifest | Package | Pin vs local producer |",
+    "| --- | --- | --- | --- |",
+    ...staleEdges.map(edge => `| ${edge.consumer} | ${edge.manifest} | ${edge.package} | ${formatPin(edge)} |`),
+  ];
+}
+
 /** Render the internal dependency DAG, shipping waves, and stale pins as Markdown. */
 export function markdownDeps(report: DepsReport): string {
-  const lines = ["# Internal dependency graph", ""];
-  lines.push("## Shipping waves", "");
+  const lines = ["# Internal dependency graph", "", "## Shipping waves", ""];
   for (let index = 0; index < report.waves.length; index++) {
     lines.push(`${index + 1}. ${report.waves[index]!.join(", ")}`);
   }
   if (report.cycles.length > 0) lines.push("", `Cycles detected involving: ${report.cycles.join(", ")}`);
-  lines.push("", "## Producers", "");
-  if (report.producers.length === 0) {
-    lines.push("No internal published packages found.");
-  } else {
-    lines.push("| Producer | Package | Version | Consumers |", "| --- | --- | --- | --- |");
-    for (const producer of report.producers) {
-      lines.push(`| ${producer.repo} | ${producer.package} | ${producer.version} | ${producer.consumers.join(", ")} |`);
-    }
-  }
-  lines.push("", "## Stale internal pins", "");
-  if (report.staleEdges.length === 0) {
-    lines.push("All internal pins match their local producer checkout.");
-  } else {
-    lines.push("| Consumer | Manifest | Package | Pin vs local producer |", "| --- | --- | --- | --- |");
-    for (const edge of report.staleEdges) {
-      lines.push(`| ${edge.consumer} | ${edge.manifest} | ${edge.package} | ${formatPin(edge)} |`);
-    }
-  }
-  lines.push("");
+  if (report.blockedByCycles.length > 0) lines.push("", `Blocked downstream of cycles: ${report.blockedByCycles.join(", ")}`);
+  if (report.missing.length > 0) lines.push("", `Missing checkouts (not inspected): ${report.missing.join(", ")}`);
+  lines.push("", "## Producers", "", ...producerTableLines(report.producers));
+  lines.push("", "## Stale internal pins", "", ...staleTableLines(report.staleEdges, report.missing.length), "");
   return lines.join("\n");
 }

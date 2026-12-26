@@ -156,18 +156,34 @@ describe("inspectDeps", () => {
         }),
       );
 
-      const all = ["a2f0/plain", "a2f0/lib-a", "a2f0/lib-b"];
+      const downstream = repoDir(root, "downstream");
+      commitFile(
+        downstream,
+        "package.json",
+        JSON.stringify({
+          name: "downstream",
+          private: true,
+          dependencies: { "@a2f0/lib-a": "1.2.3", "@a2f0/lib-a-unfetched": `github:a2f0/lib-a#${"f".repeat(40)}` },
+        }),
+      );
+
+      const all = ["a2f0/plain", "a2f0/lib-a", "a2f0/lib-b", "a2f0/downstream", "a2f0/absent"];
       const full = inspectDeps(root, all);
       expect(full.waves).toEqual([["a2f0/plain"]]);
       expect(full.cycles).toEqual(["a2f0/lib-a", "a2f0/lib-b"]);
-      // Satisfied semver ranges (>=1.0.0, ^1.0.0), ahead exact pin (2.0.0 > 1.2.3), and up-to-date git+https SHA are NOT stale; tag & unresolved catalog are skipped.
+      expect(full.blockedByCycles).toEqual(["a2f0/downstream"]);
+      expect(full.missing).toEqual(["a2f0/absent"]);
+      // Satisfied semver ranges (>=1.0.0, ^1.0.0), ahead exact pin (2.0.0 > 1.2.3), unfetched git SHA, and up-to-date git+https SHA are NOT stale.
       expect(full.staleEdges).toEqual([]);
       expect(full.edges.find(edge => edge.package === "@a2f0/lib-a-tag")).toBeUndefined();
       expect(full.edges.find(edge => edge.package === "@a2f0/lib-a-unresolved")).toBeUndefined();
+      expect(markdownDeps(full)).toContain("Blocked downstream of cycles: a2f0/downstream");
+      expect(markdownDeps(full)).toContain("Missing checkouts (not inspected): a2f0/absent");
 
       const scoped = inspectDeps(root, all, ["a2f0/plain"]);
       expect(scoped.waves).toEqual([["a2f0/plain"]]);
       expect(scoped.edges).toEqual([]);
+      expect(scoped.missing).toEqual([]);
     },
     SPAWNS,
   );

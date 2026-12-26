@@ -243,7 +243,7 @@ export function retro(root: string, options: RetroOptions = {}): Retro {
   return {
     sweeps: reports.map(({ sweep }) => sweep.branch),
     recurring,
-    resolved: recurrences.filter(group => recurs(group) && group.resolution),
+    resolved: recurrences.filter(group => recurs(group) && group.resolution && !recurringKeys.has(`${group.kind}:${group.cause}`)),
     isolated: recurrences.filter(group => !recurs(group) && !recurringKeys.has(`${group.kind}:${group.cause}`)),
     reviews,
     unfinished,

@@ -99,19 +99,33 @@ describe("buildSweepBriefs", () => {
     expect(md).toContain("Ledger notes");
   });
 
-  test("reads mise.toml fallback, distinguishes broken bun.lock notices, and surfaces corrupt ledgers", () => {
+  test("reads mise.toml fallback, mixed workspace pins, disabled commitlint rules, broken bun.lock, and corrupt ledgers", () => {
     const root = tempDir("matrix-brief-mise");
     gitInit(root);
     const home = tempDir("matrix-home-mise");
     executable(path.join(home, ".local/share/mise/installs/bun/1.5.0/bin/bun"));
 
-    const checkoutDir = path.join(root, "checkouts", "plain");
-    mkdirSync(checkoutDir, { recursive: true });
-    writeFileSync(path.join(checkoutDir, "mise.toml"), `[tools]\nbun = "1.5.0"\n`);
+    const producerDir = path.join(root, "checkouts", "agent-tool");
+    mkdirSync(producerDir, { recursive: true });
+    writeFileSync(path.join(producerDir, "package.json"), JSON.stringify({ name: "@a2f0/agent-tool", version: "0.1.112" }));
 
-    const statusOf = (): CheckoutStatus => ({
-      repo: "a2f0/plain",
-      path: "checkouts/plain",
+    const checkoutDir = path.join(root, "checkouts", "plain");
+    mkdirSync(path.join(checkoutDir, "packages", "web"), { recursive: true });
+    writeFileSync(path.join(checkoutDir, "mise.toml"), `[tools]\nbun = "1.5.0"\n`);
+    writeFileSync(
+      path.join(checkoutDir, "package.json"),
+      JSON.stringify({ name: "plain", private: true, workspaces: ["packages/*"], devDependencies: { "@a2f0/agent-tool": "0.1.112" } }),
+    );
+    writeFileSync(
+      path.join(checkoutDir, "packages", "web", "package.json"),
+      JSON.stringify({ name: "@plain/web", devDependencies: { "@a2f0/agent-tool": "0.1.109" } }),
+    );
+    // Disabled commitlint rule (severity 0) must be ignored.
+    writeFileSync(path.join(checkoutDir, ".commitlintrc.json"), JSON.stringify({ rules: { "header-max-length": [0, "always", 50] } }));
+
+    const statusOf = (repo: string): CheckoutStatus => ({
+      repo,
+      path: `checkouts/${repo.split("/")[1]}`,
       present: true,
       ready: true,
       branch: "main",
@@ -123,12 +137,31 @@ describe("buildSweepBriefs", () => {
       install: { lockfile: "bun.lock", current: false, stale: [], staleCount: 0, error: "could not parse bun.lock: bad" },
     });
 
-    const report = buildSweepBriefs(root, "chore/no-ledger", ["a2f0/plain"], statusOf, { home });
-    expect(report.checkouts[0]?.pathPrefix).toBe('PATH="$HOME/.local/share/mise/installs/bun/1.5.0/bin:$PATH"');
-    expect(report.checkouts[0]?.reinstallRequired).toBe(false);
-    expect(markdownBriefs(report)).toContain("Install notice**: could not parse bun.lock: bad; repair bun.lock");
+    const deps = inspectDeps(root, ["a2f0/agent-tool", "a2f0/plain"]);
+    const report = buildSweepBriefs(root, "chore/no-ledger", ["a2f0/plain"], statusOf, { deps, home, env: {} });
+    const brief = report.checkouts[0]!;
+    expect(brief.pathPrefix).toBe('PATH="$HOME/.local/share/mise/installs/bun/1.5.0/bin:$PATH"');
+    expect(brief.reinstallRequired).toBe(false);
+    expect(brief.policy).toBeNull();
+    // Keeps both root (current) and workspace member (stale) pins instead of dropping member drift.
+    expect(brief.upstreamDeps).toEqual([
+      { producer: "a2f0/agent-tool", package: "@a2f0/agent-tool", manifest: "package.json", kind: "npm", pinned: "0.1.112", current: "0.1.112", stale: false },
+      {
+        producer: "a2f0/agent-tool",
+        package: "@a2f0/agent-tool",
+        manifest: "packages/web/package.json",
+        kind: "npm",
+        pinned: "0.1.109",
+        current: "0.1.112",
+        stale: true,
+      },
+    ]);
+    const md = markdownBriefs(report);
+    expect(md).toContain("Install notice**: could not parse bun.lock: bad; repair bun.lock");
+    expect(md).toContain("@a2f0/agent-tool in packages/web/package.json from a2f0/agent-tool (0.1.109, local 0.1.112)");
+    expect(md).toContain("unreadable (no valid agent-tool.json or commitlint config)");
 
     // Invalid branch name throws instead of silently returning an empty ledger.
-    expect(() => buildSweepBriefs(root, "bad..branch", ["a2f0/plain"], statusOf, { home })).toThrow("not a valid branch name");
+    expect(() => buildSweepBriefs(root, "bad..branch", ["a2f0/plain"], statusOf, { home, env: {} })).toThrow("not a valid branch name");
   });
 });

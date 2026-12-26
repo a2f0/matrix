@@ -472,14 +472,25 @@ test("dispatches help, and rejects unknown commands and sweep actions", async ()
   );
   const depsRun = fakeServices();
   expect(await main(["deps"], root, undefined, depsRun.services)).toBe(0);
-  expect(JSON.parse(depsRun.writes.join(""))).toMatchObject({ cycles: [], waves: [["a2f0/good", "a2f0/missing"]] });
+  expect(JSON.parse(depsRun.writes.join(""))).toMatchObject({ cycles: [], waves: [["a2f0/good"]], missing: ["a2f0/missing"] });
 
-  const briefRun = fakeServices();
-  expect(await main(["sweep", "brief", "chore/demo", "good", "--remote"], root, undefined, briefRun.services)).toBe(0);
-  expect(JSON.parse(briefRun.writes.join(""))).toMatchObject({
-    branch: "chore/demo",
-    checkouts: [{ repo: "a2f0/good", baseHealth: { status: "green" } }],
+  const depsMd = fakeServices();
+  expect(await main(["deps", "--markdown"], root, undefined, depsMd.services)).toBe(0);
+  expect(depsMd.writes.join("")).toContain("# Internal dependency graph");
+
+  // sweep brief without repo names defaults to the existing ledger's subset of repos.
+  const ledgerRun = fakeServices();
+  expect(await main(["sweep", "start", "chore/subset", "good"], root, undefined, ledgerRun.services)).toBe(0);
+  const briefFromLedger = fakeServices();
+  expect(await main(["sweep", "brief", "chore/subset", "--remote"], root, undefined, briefFromLedger.services)).toBe(0);
+  expect(JSON.parse(briefFromLedger.writes.join(""))).toMatchObject({
+    branch: "chore/subset",
+    checkouts: [{ repo: "a2f0/good", ledgerStatus: "pending", baseHealth: { status: "green" } }],
   });
+
+  const briefMd = fakeServices();
+  expect(await main(["sweep", "brief", "chore/subset", "--markdown"], root, undefined, briefMd.services)).toBe(0);
+  expect(briefMd.writes.join("")).toContain("# Sweep briefs: `chore/subset`");
 });
 
 test("deslop scans the workspace and each present checkout, or the named ones, and forwards its flags and status", async () => {

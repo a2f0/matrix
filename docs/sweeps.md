@@ -8,6 +8,7 @@ command.
 
 ```sh
 bun run sweep start chore/topic --topic "Describe the change" [repo...]
+bun run sweep brief chore/topic [repo...] [--remote] [--markdown]
 bun run sweep record chore/topic dnbm --status open --head <oid> --pr <url>
 bun run sweep record chore/topic dnbm --status merged --merge <oid> \
   --reviewer codex --verdict CLEAN --retry enospc:"bun install ran out of space"
