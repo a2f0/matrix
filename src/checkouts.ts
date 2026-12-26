@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { git, gitOutput, gitSucceeds } from "./git";
+import { git, gitOutput, gitOutputAsync, gitSucceeds } from "./git";
 import { CHECKOUTS, checkoutPath, parseGitHubRepo, repoName } from "./manifest";
 import { AGENT_TOOL, dependency, parseObject } from "./packageJson";
 import { errorMessage, plural } from "./text";
@@ -131,39 +131,45 @@ function snapshot(directory: string) {
   return { branch: currentBranch(directory), defaultBranch: defaultBranch(directory), head: gitOutput(directory, ["rev-parse", "HEAD"]) };
 }
 
+// An empty refmap ignores configured refspecs, which could force-update local branches;
+// --no-prune-tags overrides fetch.pruneTags, which would delete local-only tags.
+const FETCH_ARGS = ["fetch", "--quiet", "--prune", "--no-prune-tags", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*"];
+
+function finishSync(directory: string, base: { repo: string; path: string }): SyncResult {
+  const state = { ...base, ...snapshot(directory) };
+  if (state.branch === null) return { ...state, action: "skipped", reason: "detached HEAD" };
+  if (changeCount(directory) > 0) return { ...state, action: "skipped", reason: "uncommitted changes" };
+  if (state.branch !== state.defaultBranch) return { ...state, action: "skipped", reason: `on branch ${state.branch}` };
+  const remote = gitOutput(directory, ["rev-parse", `refs/remotes/origin/${state.defaultBranch}`]);
+  if (remote === state.head) return { ...state, action: "current" };
+  if (!gitSucceeds(directory, ["merge-base", "--is-ancestor", "HEAD", remote])) {
+    const ahead = gitSucceeds(directory, ["merge-base", "--is-ancestor", remote, "HEAD"]);
+    return { ...state, action: "skipped", reason: `local ${state.branch} ${ahead ? "has unpushed commits" : "has diverged from origin"}` };
+  }
+  // Git otherwise replaces ignored local files, such as .env, that upstream starts tracking.
+  gitOutput(directory, ["merge", "--quiet", "--ff-only", "--no-overwrite-ignore", remote]);
+  return { ...state, action: "updated", head: remote };
+}
+
 /**
  * Clone a missing checkout, or fetch an existing one and fast-forward its default
  * branch when that branch is checked out and clean. Anything else is reported,
  * never reset, stashed, or replaced.
  */
-export function syncRepo(root: string, repo: string, url: string): SyncResult {
+export async function syncRepo(root: string, repo: string, url: string): Promise<SyncResult> {
   const directory = checkoutPath(root, repo);
   const base = { repo, path: path.relative(root, directory) };
   try {
     rejectSymlinks(root, directory);
     if (!existsSync(directory)) {
       mkdirSync(path.dirname(directory), { recursive: true });
-      gitOutput(root, ["clone", "--quiet", "--origin", "origin", url, directory]);
+      await gitOutputAsync(root, ["clone", "--quiet", "--origin", "origin", url, directory]);
       return { ...base, action: "cloned", ...snapshot(directory) };
     }
     verifyCheckout(directory, repo, url);
-    // An empty refmap ignores configured refspecs, which could force-update local branches;
-    // --no-prune-tags overrides fetch.pruneTags, which would delete local-only tags.
-    gitOutput(directory, ["fetch", "--quiet", "--prune", "--no-prune-tags", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
-    gitOutput(directory, ["remote", "set-head", "origin", "--auto"]);
-    const state = { ...base, ...snapshot(directory) };
-    if (state.branch === null) return { ...state, action: "skipped", reason: "detached HEAD" };
-    if (changeCount(directory) > 0) return { ...state, action: "skipped", reason: "uncommitted changes" };
-    if (state.branch !== state.defaultBranch) return { ...state, action: "skipped", reason: `on branch ${state.branch}` };
-    const remote = gitOutput(directory, ["rev-parse", `refs/remotes/origin/${state.defaultBranch}`]);
-    if (remote === state.head) return { ...state, action: "current" };
-    if (!gitSucceeds(directory, ["merge-base", "--is-ancestor", "HEAD", remote])) {
-      const ahead = gitSucceeds(directory, ["merge-base", "--is-ancestor", remote, "HEAD"]);
-      return { ...state, action: "skipped", reason: `local ${state.branch} ${ahead ? "has unpushed commits" : "has diverged from origin"}` };
-    }
-    // Git otherwise replaces ignored local files, such as .env, that upstream starts tracking.
-    gitOutput(directory, ["merge", "--quiet", "--ff-only", "--no-overwrite-ignore", remote]);
-    return { ...state, action: "updated", head: remote };
+    await gitOutputAsync(directory, FETCH_ARGS);
+    await gitOutputAsync(directory, ["remote", "set-head", "origin", "--auto"]);
+    return finishSync(directory, base);
   } catch (error) {
     return { ...base, action: "error", reason: errorMessage(error) };
   }

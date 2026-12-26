@@ -1,16 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, statfsSync, writeSync } from "node:fs";
 import path from "node:path";
-import { type AuditContext, audit, registryReleases, selectRules } from "./audit";
+import { BRANCH_APPLY_CONCURRENCY, createLimiter, execAsync, FLEET_CONCURRENCY, type Limiter, type MaybePromise, mapConcurrent } from "./async";
+import { type AuditContext, audit, needsAgentToolRegistry, needsPushGateCheck, type Rule, registryReleasesAsync, selectRules } from "./audit";
+import { type Checkout, openCheckout } from "./auditCheckout";
 import { parsePruneReport, type RemoteBranches, readPruneRun, summarizePrune } from "./branches";
 import { agentToolInstall, type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts } from "./checkouts";
-import { byName, listOwnerRepos, planDiscovery } from "./discover";
+import { byName, listOwnerReposAsync, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
 import { type GitTransport, inspectGitTransport } from "./gitTransport";
 import { assessHealth, type DefaultBranchHealth, type DiskSpace, markdownHealth, type ScreenshotLinks } from "./health";
 import { checkoutPath, cloneUrl, loadManifest, type Manifest, parseManifest, saveManifest, selectRepos } from "./manifest";
 import { count, parseOptions } from "./options";
-import { object, records } from "./packageJson";
+import { AGENT_TOOL, object, records } from "./packageJson";
 import { managedSkillNames, shadowingSkills } from "./personalSkills";
 import { type PushGateResult, strictFreshness } from "./pushGates";
 import { inspectReviewSync, type ReviewSyncHealth } from "./reviewSync";
@@ -74,19 +76,19 @@ export interface Services {
   write(text: string): void;
   /** Writes a note for the person or agent running the command, stderr by default. */
   warn(text: string): void;
-  listOwnerRepos(discover: Manifest["discover"]): string[];
-  registryReleases(name: string): Record<string, string>;
+  listOwnerRepos(discover: Manifest["discover"]): MaybePromise<string[]>;
+  registryReleases(name: string): MaybePromise<Record<string, string>>;
   /** agent-tool's `push-gate check` for one checkout, run with the workspace's pinned agent-tool. */
-  pushGate(root: string, directory: string): PushGateResult;
+  pushGate(root: string, directory: string): MaybePromise<PushGateResult>;
   /** Where GitHub requires an up-to-date branch before merging into `branch` of `repo`. */
-  strictFreshness(repo: string, branch: string): string[];
+  strictFreshness(repo: string, branch: string): MaybePromise<string[]>;
   /** agent-tool's `repo base-health` for one checkout's repository, run with the workspace's pinned agent-tool. */
-  baseHealth(root: string, repo: string, directory: string): DefaultBranchHealth;
+  baseHealth(root: string, repo: string, directory: string): MaybePromise<DefaultBranchHealth>;
   diskSpace(directory: string): DiskSpace;
   /** agent-tool's `teardown` for one repository, run with the workspace's pinned agent-tool. */
-  teardown(root: string, directory: string, apply: boolean): AgentToolTeardown;
+  teardown(root: string, directory: string, apply: boolean): MaybePromise<AgentToolTeardown>;
   /** agent-tool's `branch prune` report for one checkout's repository on GitHub, run with the workspace's pinned agent-tool; --apply deletes. */
-  branchPrune(root: string, directory: string, apply: boolean): Record<string, unknown>;
+  branchPrune(root: string, directory: string, apply: boolean): MaybePromise<Record<string, unknown>>;
   /** How this machine's Git and gh reach GitHub. */
   gitTransport(root: string): GitTransport;
   /** agent-tool's `deslop` over the given repositories, printing straight to the terminal; returns its exit status. */
@@ -94,18 +96,15 @@ export interface Services {
   /** agent-tool's `state-machines` over the given repositories, printing straight to the terminal; returns its exit status. */
   stateMachines(root: string, directories: string[], flags: string[]): number;
   /** Clones not linked to the shared screenshot store, from agent-tool's `screenshots link --all` dry run; undefined when unreadable. */
-  screenshotLinks(root: string): ScreenshotLinks | undefined;
+  screenshotLinks(root: string): MaybePromise<ScreenshotLinks | undefined>;
   /** Personal skills on this machine named like a skill the workspace's agent-tool manages; undefined when unreadable. */
   personalSkills(root: string): string[] | undefined;
   /** Pending local review ledger events waiting to sync to private R2; undefined when telemetry sync is disabled. */
   reviewSync(): ReviewSyncHealth | undefined;
 }
 
-function teardown(root: string, directory: string, apply: boolean): AgentToolTeardown {
-  const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "teardown", ...(apply ? ["--apply"] : [])], {
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
+async function teardown(root: string, directory: string, apply: boolean): Promise<AgentToolTeardown> {
+  const result = await execAsync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "teardown", ...(apply ? ["--apply"] : [])]);
   if (result.error) throw new Error(`agent-tool teardown could not run: ${result.error.message}`);
   // It exits 1 when something remains, with the same report.
   if (result.status !== 0 && result.status !== 1)
@@ -121,11 +120,8 @@ function teardown(root: string, directory: string, apply: boolean): AgentToolTea
 }
 
 /** Reduce `push-gate check`'s report to what the audit needs; it exits 1 when the gate does not conform. */
-function pushGate(root: string, directory: string): PushGateResult {
-  const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "push-gate", "check"], {
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-  });
+async function pushGate(root: string, directory: string): Promise<PushGateResult> {
+  const result = await execAsync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "push-gate", "check"]);
   if (result.error) throw new Error(`agent-tool push-gate check could not run: ${result.error.message}`);
   let report: Record<string, unknown> | undefined;
   try {
@@ -174,11 +170,8 @@ export function parsePushGateReport(report: Record<string, unknown>, ok: boolean
 }
 
 /** Summarize `repo base-health`; a report it cannot produce is `unknown`, so one unreadable repository does not stop health. */
-function baseHealth(root: string, repo: string, directory: string): DefaultBranchHealth {
-  const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "repo", "base-health"], {
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-  });
+async function baseHealth(root: string, repo: string, directory: string): Promise<DefaultBranchHealth> {
+  const result = await execAsync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "repo", "base-health"]);
   let report: Record<string, unknown> | undefined;
   try {
     report = JSON.parse(result.stdout) as Record<string, unknown>;
@@ -229,11 +222,9 @@ function stateMachines(root: string, directories: string[], flags: string[]): nu
  * agent-tool's `screenshots link --all` dry run, with the workspace's pinned agent-tool: it says
  * which clones `--apply` would link and which wait on a decision.
  */
-function screenshotLinks(root: string): ScreenshotLinks | undefined {
-  const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["screenshots", "link", "--all", "--json"], {
+async function screenshotLinks(root: string): Promise<ScreenshotLinks | undefined> {
+  const result = await execAsync(path.join(root, "node_modules", ".bin", "agent-tool"), ["screenshots", "link", "--all", "--json"], {
     cwd: root,
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
     timeout: 60_000,
   });
   // It exits 1 when a clone waits on a decision, with the same report.
@@ -261,21 +252,23 @@ export function parseScreenshotLinks(stdout: string): ScreenshotLinks | undefine
 }
 
 /** `branch prune`'s JSON report (see `readPruneRun`); callers check its shape. */
-function branchPrune(root: string, directory: string, apply: boolean): Record<string, unknown> {
-  const result = spawnSync(path.join(root, "node_modules", ".bin", "agent-tool"), ["--repo", directory, "branch", "prune", ...(apply ? ["--apply"] : [])], {
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-    // A stuck GitHub read must not hang health --remote, which previews each repository in turn; a
-    // scan takes seconds. --apply gets far longer, and a run stopped mid-way says to preview again.
-    timeout: apply ? 1_800_000 : 120_000,
-  });
+async function branchPrune(root: string, directory: string, apply: boolean): Promise<Record<string, unknown>> {
+  const result = await execAsync(
+    path.join(root, "node_modules", ".bin", "agent-tool"),
+    ["--repo", directory, "branch", "prune", ...(apply ? ["--apply"] : [])],
+    {
+      // A stuck GitHub read must not hang health --remote, which previews each repository; a
+      // scan takes seconds. --apply gets far longer, and a run stopped mid-way says to preview again.
+      timeout: apply ? 1_800_000 : 120_000,
+    },
+  );
   return readPruneRun(result, apply);
 }
 
 /** A repository's branches for health; one that cannot be read is `unknown`, so it does not stop the report. */
-function remoteBranches(services: Services, root: string, target: { repo: string; path: string }): RemoteBranches {
+async function remoteBranches(services: Services, root: string, target: { repo: string; path: string }): Promise<RemoteBranches> {
   try {
-    return parsePruneReport(target.repo, services.branchPrune(root, target.path, false), { checkout: path.relative(root, target.path) || "." });
+    return parsePruneReport(target.repo, await services.branchPrune(root, target.path, false), { checkout: path.relative(root, target.path) || "." });
   } catch (error) {
     return { repo: target.repo, status: "unknown", detail: errorMessage(error) };
   }
@@ -293,8 +286,8 @@ const SERVICES: Services = {
   warn: text => {
     writeSync(2, text);
   },
-  listOwnerRepos,
-  registryReleases,
+  listOwnerRepos: listOwnerReposAsync,
+  registryReleases: registryReleasesAsync,
   pushGate,
   strictFreshness: (repo, branch) => strictFreshness(repo, branch),
   baseHealth,
@@ -336,14 +329,91 @@ function statusReader(root: string, manifest: Manifest): (repo: string) => Check
   return repo => cache.get(repo) ?? cache.set(repo, checkoutStatus(root, repo, cloneUrl(repo, manifest.protocol))).get(repo)!;
 }
 
-/** The audit's view of the outside: the registry once per package, and GitHub and agent-tool only when a rule asks. */
-function auditContext(root: string, services: Services): AuditContext {
-  const releases = new Map<string, Record<string, string>>();
-  return {
-    releases: name => releases.get(name) ?? releases.set(name, services.registryReleases(name)).get(name)!,
-    pushGate: directory => services.pushGate(root, directory),
-    strictFreshness: (repo, branch) => services.strictFreshness(repo, branch),
+type Settled<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown };
+
+async function capture<T>(task: () => MaybePromise<T>): Promise<Settled<T>> {
+  try {
+    return { ok: true, value: await task() };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+function unwrap<T>(settled: Settled<T> | undefined, missing: string): T {
+  if (!settled) throw new Error(missing);
+  if (!settled.ok) throw settled.error;
+  return settled.value;
+}
+
+function openPresentCheckouts(root: string, repos: string[], statusOf: (repo: string) => CheckoutStatus): Map<string, Checkout> {
+  const checkouts = new Map<string, Checkout>();
+  for (const repo of repos) {
+    const status = statusOf(repo);
+    if (status.present && !status.error) checkouts.set(repo, openCheckout(repo, checkoutPath(root, repo), status.defaultBranch));
+  }
+  return checkouts;
+}
+
+function enqueuePreload<K, V>(tasks: Promise<void>[], limiter: Limiter, store: Map<K, Settled<V>>, key: K, load: () => MaybePromise<V>): void {
+  tasks.push(
+    limiter.run(async () => {
+      store.set(key, await capture(load));
+    }),
+  );
+}
+
+/**
+ * Open each present checkout once and preload external audit reads (`push-gate check`,
+ * branch-protection freshness, and npm releases) concurrently under `limiter` so the
+ * synchronous rule pass never blocks on subprocesses or GitHub.
+ */
+async function preloadAudit(
+  root: string,
+  repos: string[],
+  rules: Rule[],
+  statusOf: (repo: string) => CheckoutStatus,
+  services: Services,
+  limiter: Limiter,
+): Promise<{ checkouts: Map<string, Checkout>; context: AuditContext }> {
+  const checkouts = openPresentCheckouts(root, repos, statusOf);
+  const ruleIds = new Set(rules.map(rule => rule.id));
+  const releases = new Map<string, Settled<Record<string, string>>>();
+  const pushGates = new Map<string, Settled<PushGateResult>>();
+  const freshness = new Map<string, Settled<string[]>>();
+  const opened = [...checkouts.values()];
+  const tasks: Promise<void>[] = [];
+
+  if (ruleIds.has("agent-tool-latest") && opened.some(needsAgentToolRegistry)) {
+    tasks.push(
+      limiter.run(async () => {
+        try {
+          releases.set(AGENT_TOOL, { ok: true, value: await services.registryReleases(AGENT_TOOL) });
+        } catch (error) {
+          limiter.cancel(error);
+          throw error;
+        }
+      }),
+    );
+  }
+  if (ruleIds.has("push-gate")) {
+    for (const checkout of opened.filter(needsPushGateCheck)) {
+      enqueuePreload(tasks, limiter, pushGates, checkout.directory, () => services.pushGate(root, checkout.directory));
+    }
+  }
+  if (ruleIds.has("base-freshness-settings")) {
+    for (const checkout of opened) {
+      const key = `${checkout.repo}\0${checkout.defaultBranch}`;
+      enqueuePreload(tasks, limiter, freshness, key, () => services.strictFreshness(checkout.repo, checkout.defaultBranch));
+    }
+  }
+  await Promise.all(tasks);
+
+  const context: AuditContext = {
+    releases: name => unwrap(releases.get(name), `registry releases for ${name} were not preloaded`),
+    pushGate: directory => unwrap(pushGates.get(directory), `push-gate check for ${directory} was not preloaded`),
+    strictFreshness: (repo, branch) => unwrap(freshness.get(`${repo}\0${branch}`), `strictFreshness for ${repo} ${branch} was not preloaded`),
   };
+  return { checkouts, context };
 }
 
 function usage(condition: boolean, message: string): void {
@@ -378,7 +448,7 @@ interface CommandContext {
   readonly output: (value: unknown) => void;
 }
 
-type Handler = (args: string[], context: CommandContext) => number;
+type Handler = (args: string[], context: CommandContext) => MaybePromise<number>;
 
 /** Retro groups friction by exact cause, so a new spelling of an old cause hides a recurrence. */
 function warnNewCauses(services: Services, known: Map<string, Set<string>>, events: Array<{ kind: string; cause: string }>): void {
@@ -476,10 +546,10 @@ const SWEEP_ACTIONS = new Map<string, Handler>([
 const COMMANDS = new Map<string, Handler>([
   [
     "sync",
-    (args, { root, manifest, services, output }) => {
+    async (args, { root, manifest, services, output }) => {
       const repos = selectRepos(manifest, parseOptions(args, {}, "sync").positional);
-      const results = repos.map(repo => {
-        const result = syncRepo(root, repo, cloneUrl(repo, manifest.protocol));
+      const results = await mapConcurrent(repos, FLEET_CONCURRENCY, async repo => {
+        const result = await syncRepo(root, repo, cloneUrl(repo, manifest.protocol));
         services.warn(`${repo}: ${result.action}${result.reason ? ` (${result.reason})` : ""}\n`);
         return result;
       });
@@ -505,11 +575,11 @@ const COMMANDS = new Map<string, Handler>([
   ],
   [
     "discover",
-    (args, { root, manifest, services, output }) => {
+    async (args, { root, manifest, services, output }) => {
       const { positional, booleans } = parseOptions(args, { apply: "boolean" }, "discover");
       usage(positional.length === 0, "Usage: matrix discover [--apply]");
       const apply = booleans.has("apply");
-      const plan = planDiscovery(manifest, services.listOwnerRepos(manifest.discover));
+      const plan = planDiscovery(manifest, await services.listOwnerRepos(manifest.discover));
       if (apply && plan.added.length > 0) {
         // Round-trip through validation so a discovered name collision fails before writing.
         saveManifest(root, parseManifest(JSON.stringify({ ...manifest, repos: [...manifest.repos, ...plan.added].sort(byName) })));
@@ -532,39 +602,68 @@ const COMMANDS = new Map<string, Handler>([
   ],
   [
     "audit",
-    (args, { root, manifest, services, output }) => {
+    async (args, { root, manifest, services, output }) => {
       const { positional, lists, booleans } = parseOptions(args, { rule: "list", remote: "boolean" }, "audit");
       const rules = selectRules(lists.rule ?? [], booleans.has("remote"));
-      const result = audit(root, selectRepos(manifest, positional), rules, statusReader(root, manifest), auditContext(root, services));
+      const repos = selectRepos(manifest, positional);
+      const statusOf = statusReader(root, manifest);
+      const { checkouts, context } = await preloadAudit(root, repos, rules, statusOf, services, createLimiter(FLEET_CONCURRENCY));
+      const result = audit(root, repos, rules, statusOf, context, checkouts);
       output(result);
       return result.ok ? 0 : 1;
     },
   ],
   [
     "health",
-    (args, { root, manifest, services, output }) => {
+    async (args, { root, manifest, services, output }) => {
       const { positional, booleans } = parseOptions(args, { remote: "boolean", markdown: "boolean" }, "health");
       usage(positional.length === 0, "Usage: matrix health [--remote] [--markdown]");
       const remote = booleans.has("remote");
       const statusOf = statusReader(root, manifest);
+      const statuses = manifest.repos.map(statusOf);
       const unmanaged = unmanagedCheckouts(root, manifest.repos);
+      const rules = selectRules([], remote);
+      const targets = workspaceTargets(root, manifest, []);
+      const limiter = createLimiter(FLEET_CONCURRENCY);
+      const runFatal = <T>(task: () => MaybePromise<T>) =>
+        limiter.run(async () => {
+          try {
+            return await task();
+          } catch (error) {
+            limiter.cancel(error);
+            throw error;
+          }
+        });
+      const [auditData, running, screenshots, discovery, defaultBranches, branches] = await Promise.all([
+        preloadAudit(root, manifest.repos, rules, statusOf, services, limiter),
+        teardownAll(targets, directory => limiter.run(() => services.teardown(root, directory, false)), false, targets.length || 1),
+        runFatal(() => services.screenshotLinks(root)),
+        remote ? runFatal(async () => planDiscovery(manifest, await services.listOwnerRepos(manifest.discover))) : Promise.resolve(undefined),
+        remote
+          ? Promise.all(
+              manifest.repos.filter(repo => statusOf(repo).present).map(repo => runFatal(() => services.baseHealth(root, repo, checkoutPath(root, repo)))),
+            )
+          : Promise.resolve(undefined),
+        remote ? Promise.all(targets.map(target => limiter.run(() => remoteBranches(services, root, target)))) : Promise.resolve(undefined),
+      ]).catch(error => {
+        limiter.cancel(error);
+        throw error;
+      });
       const health = assessHealth({
-        statuses: manifest.repos.map(statusOf),
+        statuses,
         workspaceAgentTool: agentToolInstall(root),
         unmanaged,
-        audit: audit(root, manifest.repos, selectRules([], remote), statusOf, auditContext(root, services)),
+        audit: audit(root, manifest.repos, rules, statusOf, auditData.context, auditData.checkouts),
         retro: retro(root),
         disk: services.diskSpace(root),
         git: services.gitTransport(root),
-        running: teardownAll(workspaceTargets(root, manifest, []), directory => services.teardown(root, directory, false), false),
-        screenshots: services.screenshotLinks(root),
+        running,
+        screenshots,
         personalSkills: services.personalSkills(root),
         reviewSync: services.reviewSync(),
-        ...(remote && {
-          discovery: planDiscovery(manifest, services.listOwnerRepos(manifest.discover)),
-          defaultBranches: manifest.repos.filter(repo => statusOf(repo).present).map(repo => services.baseHealth(root, repo, checkoutPath(root, repo))),
-          branches: workspaceTargets(root, manifest, []).map(target => remoteBranches(services, root, target)),
-        }),
+        ...(discovery && { discovery }),
+        ...(defaultBranches && { defaultBranches }),
+        ...(branches && { branches }),
       });
       if (booleans.has("markdown")) services.write(markdownHealth(health));
       else output(health);
@@ -579,52 +678,17 @@ const COMMANDS = new Map<string, Handler>([
       return handler(rest, context);
     },
   ],
-  [
-    "deslop",
-    (args, { root, manifest, services }) => {
-      const { positional, values, booleans } = parseOptions(
-        args,
-        { limit: "value", "min-score": "value", "include-tests": "boolean", json: "boolean" },
-        "deslop",
-      );
-      const flags = [
-        ...(values.limit === undefined ? [] : ["--limit", values.limit]),
-        ...(values["min-score"] === undefined ? [] : ["--min-score", values["min-score"]]),
-        ...(booleans.has("include-tests") ? ["--include-tests"] : []),
-        ...(booleans.has("json") ? ["--json"] : []),
-      ];
-      const targets = workspaceTargets(root, manifest, positional);
-      usage(targets.length > 0, "None of the named checkouts is present; run matrix sync first.");
-      return services.deslop(
-        root,
-        targets.map(target => target.path),
-        flags,
-      );
-    },
-  ],
+  ["deslop", (args, { root, manifest, services }) => runScanner(args, root, manifest, "deslop", true, (dirs, flags) => services.deslop(root, dirs, flags))],
   [
     "state-machines",
-    (args, { root, manifest, services }) => {
-      const { positional, values, booleans } = parseOptions(args, { limit: "value", "min-score": "value", json: "boolean" }, "state-machines");
-      const flags = [
-        ...(values.limit === undefined ? [] : ["--limit", values.limit]),
-        ...(values["min-score"] === undefined ? [] : ["--min-score", values["min-score"]]),
-        ...(booleans.has("json") ? ["--json"] : []),
-      ];
-      const targets = workspaceTargets(root, manifest, positional);
-      usage(targets.length > 0, "None of the named checkouts is present; run matrix sync first.");
-      return services.stateMachines(
-        root,
-        targets.map(target => target.path),
-        flags,
-      );
-    },
+    (args, { root, manifest, services }) =>
+      runScanner(args, root, manifest, "state-machines", false, (dirs, flags) => services.stateMachines(root, dirs, flags)),
   ],
   [
     "teardown",
-    (args, { root, manifest, services, output }) => {
+    async (args, { root, manifest, services, output }) => {
       const { positional, booleans } = parseOptions(args, { apply: "boolean" }, "teardown");
-      const result = teardownAll(
+      const result = await teardownAll(
         workspaceTargets(root, manifest, positional),
         (directory, apply) => services.teardown(root, directory, apply),
         booleans.has("apply"),
@@ -635,14 +699,14 @@ const COMMANDS = new Map<string, Handler>([
   ],
   [
     "branches",
-    (args, { root, manifest, services, output }) => {
+    async (args, { root, manifest, services, output }) => {
       const { positional, booleans } = parseOptions(args, { apply: "boolean" }, "branches");
       const targets = workspaceTargets(root, manifest, positional);
       usage(targets.length > 0, "None of the named checkouts is present; run matrix sync first.");
       const apply = booleans.has("apply");
-      const repos = targets.map(target => {
+      const repos = await mapConcurrent(targets, apply ? BRANCH_APPLY_CONCURRENCY : FLEET_CONCURRENCY, async target => {
         try {
-          return summarizePrune(target.repo, services.branchPrune(root, target.path, apply), apply);
+          return summarizePrune(target.repo, await services.branchPrune(root, target.path, apply), apply);
         } catch (error) {
           return { repo: target.repo, error: errorMessage(error) };
         }
@@ -654,7 +718,34 @@ const COMMANDS = new Map<string, Handler>([
   ],
 ]);
 
-export function main(argv = process.argv.slice(2), root = ROOT, gh: Gh = runGh, services: Services = SERVICES): number {
+function runScanner(
+  args: string[],
+  root: string,
+  manifest: Manifest,
+  name: string,
+  supportsIncludeTests: boolean,
+  run: (directories: string[], flags: string[]) => number,
+): number {
+  const { positional, values, booleans } = parseOptions(
+    args,
+    { limit: "value", "min-score": "value", ...(supportsIncludeTests && { "include-tests": "boolean" }), json: "boolean" },
+    name,
+  );
+  const flags = [
+    ...(values.limit === undefined ? [] : ["--limit", values.limit]),
+    ...(values["min-score"] === undefined ? [] : ["--min-score", values["min-score"]]),
+    ...(supportsIncludeTests && booleans.has("include-tests") ? ["--include-tests"] : []),
+    ...(booleans.has("json") ? ["--json"] : []),
+  ];
+  const targets = workspaceTargets(root, manifest, positional);
+  usage(targets.length > 0, "None of the named checkouts is present; run matrix sync first.");
+  return run(
+    targets.map(target => target.path),
+    flags,
+  );
+}
+
+export async function main(argv = process.argv.slice(2), root = ROOT, gh: Gh = runGh, services: Services = SERVICES): Promise<number> {
   const [command, ...args] = argv;
   if (!command || command === "--help" || command === "-h") {
     services.write(HELP);
@@ -663,5 +754,5 @@ export function main(argv = process.argv.slice(2), root = ROOT, gh: Gh = runGh, 
   const manifest = loadManifest(root);
   const handler = COMMANDS.get(command);
   if (!handler) throw new Error(`Unknown command '${command}'. Run matrix --help.`);
-  return handler(args, { root, manifest, gh, services, output: value => json(services, value) });
+  return await handler(args, { root, manifest, gh, services, output: value => json(services, value) });
 }

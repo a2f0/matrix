@@ -162,7 +162,7 @@ export function summarizePrune(repo: string, raw: Record<string, unknown>, apply
   };
 }
 
-/** A finished `spawnSync`; one that never started has no output at all. */
+/** A finished subprocess run; one that never started has no output at all. */
 type PruneRun = { status: number | null; signal?: NodeJS.Signals | null; stdout: string | null; stderr: string | null; error?: Error };
 
 /** What a run said about its failure: the last line of stderr, or an error object it printed on stdout. */

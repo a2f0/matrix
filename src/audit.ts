@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { execAsync } from "./async";
 import { type Checkout, excludeManaged, openCheckout, sourceGlobs, TEST_PATH, workflows } from "./auditCheckout";
 import { type CheckoutStatus, redact } from "./checkouts";
 import { typescriptGuarded } from "./cycleGuards";
@@ -186,6 +186,18 @@ function hasPushHook(checkout: Checkout): boolean {
 }
 
 const OUTPUT_CAPTURE_SCRIPTS = ["agent:run", "agent:logs"];
+
+/** Whether `push-gate` will invoke `context.pushGate` for `checkout` (avoiding spawns when no hook or local error). */
+export function needsPushGateCheck(checkout: Checkout): boolean {
+  return hasPushHook(checkout) && localPushHookProblem(checkout) === undefined;
+}
+
+/** Whether `agent-tool-latest` will query the registry for `checkout`. */
+export function needsAgentToolRegistry(checkout: Checkout): boolean {
+  if (isProducer(checkout)) return false;
+  const pinned = dependency(checkout.packageJson, AGENT_TOOL);
+  return pinned !== undefined && EXACT_VERSION.test(pinned);
+}
 
 /** What the root package.json lacks of the output-capture scripts. */
 function outputCaptureScriptProblems(checkout: Checkout): string[] {
@@ -811,8 +823,15 @@ export function selectRules(ids: string[], remote: boolean): Rule[] {
 }
 
 /** Check each checkout's working tree against the selected rules; reads local files only unless a remote rule runs. */
-export function audit(root: string, repos: string[], rules: Rule[], statusOf: (repo: string) => CheckoutStatus, context: AuditContext): Audit {
-  const checkouts = repos.map(repo => auditCheckout(root, repo, rules, statusOf(repo), context));
+export function audit(
+  root: string,
+  repos: string[],
+  rules: Rule[],
+  statusOf: (repo: string) => CheckoutStatus,
+  context: AuditContext,
+  checkoutsByRepo?: ReadonlyMap<string, Checkout>,
+): Audit {
+  const checkouts = repos.map(repo => auditCheckout(root, repo, rules, statusOf(repo), context, checkoutsByRepo?.get(repo)));
   // Rules in the order a checkout first fails them, each listing its failing repositories in checkout order.
   const failures: Record<string, string[]> = {};
   for (const { repo, failed } of checkouts) for (const { rule } of failed) failures[rule] = [...(failures[rule] ?? []), repo];
@@ -825,11 +844,11 @@ export function audit(root: string, repos: string[], rules: Rule[], statusOf: (r
 }
 
 /** One checkout's outcomes, or why it could not be audited. */
-function auditCheckout(root: string, repo: string, rules: Rule[], status: CheckoutStatus, context: AuditContext): CheckoutAudit {
+function auditCheckout(root: string, repo: string, rules: Rule[], status: CheckoutStatus, context: AuditContext, existing?: Checkout): CheckoutAudit {
   const base = { repo, path: status.path, failed: [], skipped: [] };
   if (status.error) return { ...base, error: status.error };
   if (!status.present) return { ...base, error: "checkout missing; run sync" };
-  const checkout = openCheckout(repo, checkoutPath(root, repo), status.defaultBranch);
+  const checkout = existing ?? openCheckout(repo, checkoutPath(root, repo), status.defaultBranch);
   const result: CheckoutAudit = { ...base, branch: status.branch, head: status.head, failed: [], skipped: [] };
   for (const rule of rules) {
     const outcome = rule.check(checkout, context);
@@ -839,9 +858,7 @@ function auditCheckout(root: string, repo: string, rules: Rule[], status: Checko
   return result;
 }
 
-/** Ask the registry through Bun, which matrix already requires, when each release of a package appeared. */
-export function registryReleases(name: string): Record<string, string> {
-  const result = spawnSync(process.execPath, ["info", name, "time", "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+function parseRegistryReleases(name: string, result: { error?: Error; status: number | null; stdout: string; stderr: string }): Record<string, string> {
   const times = result.error || result.status !== 0 ? undefined : parseObject(result.stdout);
   const releases = Object.fromEntries(
     Object.entries(times ?? {}).filter((entry): entry is [string, string] => EXACT_VERSION.test(entry[0]) && typeof entry[1] === "string"),
@@ -850,4 +867,9 @@ export function registryReleases(name: string): Record<string, string> {
     throw new Error(`Could not read ${name}'s releases from the registry: ${result.error?.message ?? (result.stderr?.trim() || `exit ${result.status}`)}`);
   }
   return releases;
+}
+
+/** Ask the registry through Bun, which matrix already requires, when each release of a package appeared. */
+export async function registryReleasesAsync(name: string): Promise<Record<string, string>> {
+  return parseRegistryReleases(name, await execAsync(process.execPath, ["info", name, "time", "--json"]));
 }

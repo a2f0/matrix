@@ -1,10 +1,13 @@
 import { spawnSync } from "node:child_process";
+import { execAsync } from "./async";
 
 interface GitResult {
   readonly status: number | null;
   readonly stdout: string;
   readonly stderr: string;
 }
+
+const GIT_BASE_ARGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
 
 // From `git rev-parse --local-env-vars`: variables that bind Git to one repository,
 // such as those set while a hook runs. Git clears the same set when it enters another.
@@ -38,7 +41,7 @@ export function gitEnvironment(): NodeJS.ProcessEnv {
  * they must for a correct checkout.
  */
 export function git(cwd: string, args: string[]): GitResult {
-  const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], {
+  const result = spawnSync("git", [...GIT_BASE_ARGS, ...args], {
     cwd,
     encoding: "utf8",
     env: gitEnvironment(),
@@ -50,10 +53,24 @@ export function git(cwd: string, args: string[]): GitResult {
   return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
 
-export function gitOutput(cwd: string, args: string[]): string {
-  const result = git(cwd, args);
+/** Async variant of `git`, for concurrent network operations across checkouts. */
+async function gitAsync(cwd: string, args: string[]): Promise<GitResult> {
+  const result = await execAsync("git", [...GIT_BASE_ARGS, ...args], { cwd, env: gitEnvironment() });
+  if (result.error) throw new Error(`Could not run git: ${result.error.message}`);
+  return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
+}
+
+function checkGitOutput(args: string[], result: GitResult): string {
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr || result.stdout || `exit ${result.status}`}`);
   return result.stdout;
+}
+
+export function gitOutput(cwd: string, args: string[]): string {
+  return checkGitOutput(args, git(cwd, args));
+}
+
+export async function gitOutputAsync(cwd: string, args: string[]): Promise<string> {
+  return checkGitOutput(args, await gitAsync(cwd, args));
 }
 
 export function gitSucceeds(cwd: string, args: string[]): boolean {

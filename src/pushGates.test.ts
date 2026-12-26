@@ -406,9 +406,9 @@ describe("ungatedShippingJobs", () => {
 });
 
 describe("strictFreshness", () => {
-  test("names classic protection and each strict active ruleset rule", () => {
+  test("names classic protection and each strict active ruleset rule", async () => {
     const calls: string[][] = [];
-    const found = strictFreshness("a2f0/x", "main", args => {
+    const found = await strictFreshness("a2f0/x", "main", async args => {
       calls.push(args);
       if (args[1]!.endsWith("/protection")) return JSON.stringify({ required_status_checks: { strict: true } });
       return JSON.stringify([
@@ -424,16 +424,16 @@ describe("strictFreshness", () => {
     ]);
   });
 
-  test("treats an unprotected branch as no classic rule and passes other errors through", () => {
-    const unprotected = (args: string[]) => {
+  test("treats an unprotected branch as no classic rule and passes other errors through", async () => {
+    const unprotected = async (args: string[]) => {
       if (args[1]!.endsWith("/protection")) throw new Error("gh api failed (gh: Branch not protected (HTTP 404)).");
       return "[]";
     };
-    expect(strictFreshness("a2f0/x", "main", unprotected)).toEqual([]);
-    expect(() =>
-      strictFreshness("a2f0/x", "main", () => {
+    expect(await strictFreshness("a2f0/x", "main", unprotected)).toEqual([]);
+    await expect(
+      strictFreshness("a2f0/x", "main", async () => {
         throw new Error("gh api failed (HTTP 403).");
       }),
-    ).toThrow("HTTP 403");
+    ).rejects.toThrow("HTTP 403");
   });
 });

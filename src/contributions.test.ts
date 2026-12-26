@@ -206,7 +206,7 @@ test("lists a checkout's changes by path, first entry included, with renames and
   expect(statusChanges(dir)).toEqual([["README.md"], ['new "name".md', "old name.md"], ["package.json"], ["contributions/commits.json"]]);
 });
 
-test("a profile checkout is ready for new counts only on its updated default branch, apart from the history a run writes", SPAWNS, () => {
+test("a profile checkout is ready for new counts only on its updated default branch, apart from the history a run writes", SPAWNS, async () => {
   const temporary = tempDir("profile-ready");
   const root = path.join(temporary, "matrix");
   const seed = path.join(temporary, "seed");
@@ -219,7 +219,7 @@ test("a profile checkout is ready for new counts only on its updated default bra
   gitIn(seed, "add", ".");
   gitIn(seed, "commit", "-q", "-m", "seed");
   gitIn(temporary, "clone", "-q", "--bare", seed, remote);
-  syncRepo(root, "a2f0/a2f0", remote);
+  await syncRepo(root, "a2f0/a2f0", remote);
   expect(profileNotReady(root, "a2f0/other", remote)).toBe("checkout missing; run sync");
   const reason = () => profileNotReady(root, "a2f0/a2f0", remote);
   expect(reason()).toBeUndefined();
