@@ -58,6 +58,74 @@ describe("startSweep", () => {
       ["a2f0/missing", "skipped", "checkout missing; run sync"],
     ]);
     expect(result.repos[1]!.notes).toEqual(["node_modules holds agent-tool 0.1.19, pinned 0.1.21; run the checkout's install before its scripts"]);
+    const lockStale = startSweep(
+      root,
+      "chore/lock",
+      ["a2f0/one"],
+      () => ({
+        ...ready("a2f0/one"),
+        install: {
+          lockfile: "bun.lock",
+          current: false,
+          staleCount: 1,
+          stale: [{ package: "playwright", locked: "1.66.1", installed: null }],
+        },
+      }),
+      {},
+      at(1),
+    );
+    expect(lockStale.repos[0]!.notes).toEqual(["node_modules lags bun.lock (1 stale: playwright); run the checkout's install before its scripts"]);
+    const bothAgentTool = startSweep(
+      root,
+      "chore/lock-dedup",
+      ["a2f0/two"],
+      () => ({
+        ...statuses["a2f0/two"]!,
+        install: {
+          lockfile: "bun.lock",
+          current: false,
+          staleCount: 1,
+          stale: [{ package: "@a2f0/agent-tool", locked: "0.1.21", installed: "0.1.19" }],
+        },
+      }),
+      {},
+      at(2),
+    );
+    expect(bothAgentTool.repos[0]!.notes).toEqual(["node_modules holds agent-tool 0.1.19, pinned 0.1.21; run the checkout's install before its scripts"]);
+    const manyStale = startSweep(
+      root,
+      "chore/lock-many",
+      ["a2f0/one"],
+      () => ({
+        ...ready("a2f0/one"),
+        install: {
+          lockfile: "bun.lock",
+          current: false,
+          staleCount: 5,
+          stale: [
+            { package: "a", locked: "1.0.0", installed: null },
+            { package: "b", locked: "1.0.0", installed: null },
+            { package: "c", locked: "1.0.0", installed: null },
+            { package: "d", locked: "1.0.0", installed: null },
+          ],
+        },
+      }),
+      {},
+      at(3),
+    );
+    expect(manyStale.repos[0]!.notes).toEqual(["node_modules lags bun.lock (5 stale: a, b, c and 2 more); run the checkout's install before its scripts"]);
+    const brokenLock = startSweep(
+      root,
+      "chore/lock-broken",
+      ["a2f0/one"],
+      () => ({
+        ...ready("a2f0/one"),
+        install: { lockfile: "bun.lock", current: false, staleCount: 0, stale: [], error: "could not parse bun.lock: bad json" },
+      }),
+      {},
+      at(4),
+    );
+    expect(brokenLock.repos[0]!.notes).toEqual(["could not parse bun.lock: bad json; repair bun.lock before installing or running scripts"]);
   });
 
   test("keeps ledgers private in the Git common directory, never in the worktree", () => {

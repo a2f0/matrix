@@ -114,7 +114,7 @@ test("health reports findings without the network unless asked, and exits zero",
   expect(report.suggestions).toEqual([
     "Inspect a2f0/missing before the next sweep: checkout missing; run sync.",
     // The fixture pins agent-tool without installing it.
-    "Reinstall dependencies in a2f0/good; their node_modules hold a different agent-tool than they pin.",
+    "Reinstall dependencies in a2f0/good; their node_modules lag their pinned packages or lockfile.",
   ]);
 
   const online = fakeServices({ diskSpace: () => ({ free: 31.5 * GIB, total: 926 * GIB }) });
@@ -422,6 +422,25 @@ test("status and health report when the workspace's own agent-tool install lags 
     ready: true,
     workspace: { agentTool: { pinned: MINIMUM_AGENT_TOOL, installed: MINIMUM_AGENT_TOOL, current: true } },
     staleInstalls: ["a2f0/good"],
+  });
+
+  // Root bun.lock drift alone also flags "workspace" even when agent-tool is current.
+  writeFileSync(
+    path.join(root, "bun.lock"),
+    `${JSON.stringify({
+      lockfileVersion: 3,
+      workspaces: { "": { name: "matrix", devDependencies: { playwright: "1.66.1" } } },
+      packages: { playwright: ["playwright@1.66.1", "", {}, "sha512-x"] },
+    })}\n`,
+  );
+  const lockRun = fakeServices();
+  expect(await main(["status", "good"], root, undefined, lockRun.services)).toBe(0);
+  expect(JSON.parse(lockRun.writes.join(""))).toMatchObject({
+    workspace: {
+      agentTool: { current: true },
+      install: { lockfile: "bun.lock", current: false, staleCount: 1, stale: [{ package: "playwright", locked: "1.66.1", installed: null }] },
+    },
+    staleInstalls: ["workspace", "a2f0/good"],
   });
 });
 

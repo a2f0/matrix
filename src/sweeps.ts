@@ -1,5 +1,6 @@
 import { type CheckoutStatus, notReady } from "./checkouts";
 import { findRepo } from "./manifest";
+import { AGENT_TOOL } from "./packageJson";
 import {
   appendUpdate,
   createLedger,
@@ -78,6 +79,35 @@ export function parseUpdate(values: Record<string, string>, lists: Record<string
   return update;
 }
 
+function isOnlyAgentTool(lock: NonNullable<CheckoutStatus["install"]>): boolean {
+  return !lock.error && lock.staleCount === lock.stale.length && lock.stale.every(entry => entry.package === AGENT_TOOL);
+}
+
+function lockfileNote(lock: CheckoutStatus["install"], pinStale: boolean): string | undefined {
+  if (!lock || lock.current) return undefined;
+  if (pinStale && isOnlyAgentTool(lock)) return undefined;
+  if (lock.error) return `${lock.error}; repair bun.lock before installing or running scripts`;
+  const sample = lock.stale
+    .slice(0, 3)
+    .map(entry => entry.package)
+    .join(", ");
+  const more = lock.staleCount > 3 ? ` and ${lock.staleCount - 3} more` : "";
+  return `node_modules lags bun.lock (${lock.staleCount} stale: ${sample}${more}); run the checkout's install before its scripts`;
+}
+
+function installNotes(status: CheckoutStatus): string[] {
+  const notes: string[] = [];
+  const pinStale = Boolean(status.agentTool && !status.agentTool.current);
+  if (pinStale && status.agentTool) {
+    notes.push(
+      `node_modules holds agent-tool ${status.agentTool.installed ?? "none"}, pinned ${status.agentTool.pinned}; run the checkout's install before its scripts`,
+    );
+  }
+  const lockNote = lockfileNote(status.install, pinStale);
+  if (lockNote) notes.push(lockNote);
+  return notes;
+}
+
 export interface StartOptions {
   topic?: string;
   issue?: string;
@@ -115,11 +145,7 @@ export function startSweep(
     repos.map((repo): [string, StoredUpdate] => {
       const status = statusOf(repo);
       const reason = notReady(status);
-      const install = status.agentTool;
-      const notes =
-        install && !install.current
-          ? [`node_modules holds agent-tool ${install.installed ?? "none"}, pinned ${install.pinned}; run the checkout's install before its scripts`]
-          : [];
+      const notes = installNotes(status);
       return [
         repo,
         reason === undefined ? { at, status: "pending", ...(status.head && { base: status.head }), notes } : { at, status: "skipped", reason, notes },

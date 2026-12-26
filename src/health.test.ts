@@ -101,7 +101,7 @@ test("orders suggestions from disk and checkout state to standards to friction",
   expect(health.suggestions).toEqual([
     "Free disk space before the next sweep: 31 GiB free of 926 GiB; validation needs at least 50 GiB; `bun run space` lists what is safe to remove.",
     "Inspect a2f0/one before the next sweep: on branch feat/x.",
-    "Reinstall dependencies in a2f0/two; their node_modules hold a different agent-tool than they pin.",
+    "Reinstall dependencies in a2f0/two; their node_modules lag their pinned packages or lockfile.",
     "Onboard a2f0/new: `bun run discover --apply`, then the onboarding steps in AGENTS.md.",
     "Fix `agent-tool-latest` in 2 checkouts (a2f0/one, a2f0/two); `bun run audit --rule agent-tool-latest` has the details.",
     "Resolve recurring retry `enospc` (3 repositories, 1 sweep), then `bun run sweep resolve retry enospc`; see docs/sweeps.md#retro.",
@@ -143,7 +143,7 @@ test("reports leftover processes, Git transport, unaudited checkouts, and lost r
   expect(health.suggestions).toEqual([
     "Stop what earlier work left running in a2f0/one: `bun run teardown` lists it, `--apply` stops recorded processes, and untracked ones need stopping by hand.",
     "Keep Git on SSH: gh uses https; see docs/health.md#github-over-ssh.",
-    "Reinstall dependencies in a2f0/two; their node_modules hold a different agent-tool than they pin.",
+    "Reinstall dependencies in a2f0/two; their node_modules lag their pinned packages or lockfile.",
     "Check a2f0/gone: it is managed, but discovery no longer finds it (renamed, archived, or no longer public?).",
     "Fix `agents-md` in 1 checkout (a2f0/one); `bun run audit --rule agents-md` has the details.",
     "Finish a2f0/two in sweep `docs/links`: blocked, waits on a release.",
@@ -380,22 +380,51 @@ test("surfaces stale unsynced review ledger events in health suggestions and mar
   expect(markdownHealth(fresh)).toContain("- Review sync (tearleads-reviews-prod): 2 pending events, oldest 1h ago.");
 });
 
-test("reports a stale workspace agent-tool install in health suggestions and markdown", () => {
+test("reports a stale workspace agent-tool or bun.lock install in health suggestions and markdown", () => {
   const stale = assessHealth({
     statuses: [status("a2f0/one")],
-    workspaceAgentTool: { pinned: "0.1.109", installed: "0.1.107", current: false },
+    workspaceInstall: { agentTool: { pinned: "0.1.109", installed: "0.1.107", current: false } },
     unmanaged: [],
     audit: cleanAudit,
     retro: quietRetro,
   });
   expect(stale.ok).toBe(false);
   expect(stale.checkouts.staleInstalls).toEqual(["workspace"]);
-  expect(stale.suggestions).toEqual(["Reinstall dependencies in workspace; their node_modules hold a different agent-tool than they pin."]);
+  expect(stale.suggestions).toEqual(["Reinstall dependencies in workspace; their node_modules lag their pinned packages or lockfile."]);
   expect(markdownHealth(stale)).toContain("- Checkouts: 1 of 1 ready; stale installs in workspace; no unmanaged entries.");
+
+  const staleLock = assessHealth({
+    statuses: [status("a2f0/one")],
+    workspaceInstall: {
+      agentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+      install: { lockfile: "bun.lock", current: false, staleCount: 1, stale: [{ package: "playwright", locked: "1.66.1", installed: null }] },
+    },
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+  });
+  expect(staleLock.ok).toBe(false);
+  expect(staleLock.checkouts.staleInstalls).toEqual(["workspace"]);
+
+  const brokenLock = assessHealth({
+    statuses: [status("a2f0/one")],
+    workspaceInstall: {
+      agentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+      install: { lockfile: "bun.lock", current: false, staleCount: 0, stale: [], error: "could not parse bun.lock: bad json" },
+    },
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+  });
+  expect(brokenLock.ok).toBe(false);
+  expect(brokenLock.suggestions).toEqual(["Repair bun.lock in workspace: could not parse bun.lock: bad json."]);
 
   const current = assessHealth({
     statuses: [status("a2f0/one")],
-    workspaceAgentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+    workspaceInstall: {
+      agentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+      install: { lockfile: "bun.lock", current: true, staleCount: 0, stale: [] },
+    },
     unmanaged: [],
     audit: cleanAudit,
     retro: quietRetro,

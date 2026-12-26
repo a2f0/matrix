@@ -5,7 +5,7 @@ import { BRANCH_APPLY_CONCURRENCY, createLimiter, execAsync, FLEET_CONCURRENCY, 
 import { type AuditContext, audit, needsAgentToolRegistry, needsPushGateCheck, type Rule, registryReleasesAsync, selectRules } from "./audit";
 import { type Checkout, openCheckout } from "./auditCheckout";
 import { parsePruneReport, type RemoteBranches, readPruneRun, summarizePrune } from "./branches";
-import { agentToolInstall, type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts } from "./checkouts";
+import { type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts, workspaceInstall } from "./checkouts";
 import { byName, listOwnerReposAsync, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
 import { type GitTransport, inspectGitTransport } from "./gitTransport";
@@ -562,10 +562,10 @@ const COMMANDS = new Map<string, Handler>([
     "status",
     (args, { root, manifest, output }) => {
       const checkouts = selectRepos(manifest, parseOptions(args, {}, "status").positional).map(statusReader(root, manifest));
-      const workspace = agentToolInstall(root);
+      const workspace = workspaceInstall(root);
       output({
         ready: checkouts.every(checkout => checkout.ready),
-        ...(workspace && { workspace: { agentTool: workspace } }),
+        ...(workspace && { workspace }),
         checkouts,
         staleInstalls: staleInstalls(checkouts, workspace),
         unmanaged: unmanagedCheckouts(root, manifest.repos),
@@ -651,7 +651,7 @@ const COMMANDS = new Map<string, Handler>([
       });
       const health = assessHealth({
         statuses,
-        workspaceAgentTool: agentToolInstall(root),
+        workspaceInstall: workspaceInstall(root),
         unmanaged,
         audit: audit(root, manifest.repos, rules, statusOf, auditData.context, auditData.checkouts),
         retro: retro(root),

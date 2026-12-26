@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { git, gitOutput, gitOutputAsync, gitSucceeds } from "./git";
+import { type LockfileInstall, lockfileInstall } from "./lockfile";
 import { CHECKOUTS, checkoutPath, parseGitHubRepo, repoName } from "./manifest";
 import { AGENT_TOOL, dependency, parseObject } from "./packageJson";
 import { errorMessage, plural } from "./text";
@@ -31,6 +32,8 @@ export interface CheckoutStatus {
   readonly behind?: number;
   /** The checkout's exact agent-tool pin and the version its node_modules holds, when it pins one. */
   readonly agentTool?: AgentToolInstall;
+  /** Whether node_modules matches the checkout's bun.lock direct and workspace registry dependencies. */
+  readonly install?: LockfileInstall;
   readonly error?: string;
 }
 
@@ -39,6 +42,11 @@ export interface AgentToolInstall {
   /** Null when node_modules has no agent-tool package. */
   readonly installed: string | null;
   readonly current: boolean;
+}
+
+export interface WorkspaceInstall {
+  readonly agentTool?: AgentToolInstall;
+  readonly install?: LockfileInstall;
 }
 
 /** Drop URL userinfo, query, and fragment so a credential-bearing remote never reaches output. */
@@ -127,6 +135,13 @@ export function agentToolInstall(directory: string): AgentToolInstall | undefine
   return { pinned, installed, current: installed === pinned };
 }
 
+/** The workspace root's agent-tool pin and bun.lock install state, when either exists. */
+export function workspaceInstall(directory: string): WorkspaceInstall | undefined {
+  const agentTool = agentToolInstall(directory);
+  const install = lockfileInstall(directory);
+  return agentTool || install ? { ...(agentTool && { agentTool }), ...(install && { install }) } : undefined;
+}
+
 function snapshot(directory: string) {
   return { branch: currentBranch(directory), defaultBranch: defaultBranch(directory), head: gitOutput(directory, ["rev-parse", "HEAD"]) };
 }
@@ -188,7 +203,8 @@ export function checkoutStatus(root: string, repo: string, url: string): Checkou
     const counts = gitOutput(directory, ["rev-list", "--left-right", "--count", `HEAD...refs/remotes/origin/${state.defaultBranch}`]);
     const [ahead = 0, behind = 0] = counts.split(/\s+/).map(Number);
     const agentTool = agentToolInstall(directory);
-    const details = { ...state, changes, ahead, behind, ...(agentTool && { agentTool }) };
+    const install = lockfileInstall(directory);
+    const details = { ...state, changes, ahead, behind, ...(agentTool && { agentTool }), ...(install && { install }) };
     return { ...base, present: true, ready: notReady({ ...base, present: true, ...details }) === undefined, ...details };
   } catch (error) {
     return { ...base, present: true, ready: false, error: errorMessage(error) };
@@ -207,11 +223,15 @@ export function notReady(status: Omit<CheckoutStatus, "ready">): string | undefi
   return undefined;
 }
 
-/** Workspace and checkouts whose node_modules hold a different agent-tool than they pin. */
-export function staleInstalls(statuses: CheckoutStatus[], workspace?: AgentToolInstall): string[] {
+function isStaleInstall(agentTool?: AgentToolInstall, install?: LockfileInstall): boolean {
+  return Boolean((agentTool && !agentTool.current) || (install && !install.current));
+}
+
+/** Workspace and checkouts whose node_modules lag their agent-tool pin or bun.lock. */
+export function staleInstalls(statuses: CheckoutStatus[], workspace?: WorkspaceInstall): string[] {
   return [
-    ...(workspace && !workspace.current ? ["workspace"] : []),
-    ...statuses.filter(status => status.agentTool && !status.agentTool.current).map(status => status.repo),
+    ...(workspace && isStaleInstall(workspace.agentTool, workspace.install) ? ["workspace"] : []),
+    ...statuses.filter(status => isStaleInstall(status.agentTool, status.install)).map(status => status.repo),
   ];
 }
 
