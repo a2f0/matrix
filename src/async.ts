@@ -115,8 +115,6 @@ function readStream(stream: ReadableStream<Uint8Array>): StreamRead {
         text += decoder.decode(value, { stream: true });
       }
       return text + decoder.decode();
-    } catch {
-      return text;
     } finally {
       reader.releaseLock();
     }
@@ -152,7 +150,6 @@ async function raceWithTimeout(completed: Promise<ExecResult>, timeout: number):
   let termTimer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<undefined>(resolve => {
     termTimer = setTimeout(() => resolve(undefined), timeout);
-    termTimer.unref?.();
   });
   try {
     return await Promise.race([completed, timedOut]);
@@ -162,9 +159,19 @@ async function raceWithTimeout(completed: Promise<ExecResult>, timeout: number):
 }
 
 async function finishExecution(proc: ReturnType<typeof Bun.spawn>, stdout: StreamRead, stderr: StreamRead): Promise<ExecResult> {
-  const [out, err, code] = await Promise.all([stdout.promise, stderr.promise, proc.exited]);
-  const signal = (proc.signalCode as NodeJS.Signals | null) ?? null;
-  return { status: signal ? null : code, signal, stdout: out, stderr: err };
+  try {
+    const [out, err, code] = await Promise.all([stdout.promise, stderr.promise, proc.exited]);
+    const signal = (proc.signalCode as NodeJS.Signals | null) ?? null;
+    return { status: signal ? null : code, signal, stdout: out, stderr: err };
+  } catch (error) {
+    return {
+      status: null,
+      signal: (proc.signalCode as NodeJS.Signals | null) ?? null,
+      stdout: "",
+      stderr: "",
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
+  }
 }
 
 /** Run a subprocess asynchronously with ignored stdin, piped UTF-8 output, and optional timeout. */
@@ -190,7 +197,7 @@ export async function execAsync(command: string, args: string[], options: ExecOp
   if (result !== undefined) return result;
   await killAndWait(proc, options.killGraceMs ?? 2_000);
   await Promise.all([stdout.cancel(), stderr.cancel()]);
-  const [out, err] = await Promise.all([stdout.promise, stderr.promise]);
+  const [out, err] = await Promise.all([stdout.promise.catch(() => ""), stderr.promise.catch(() => "")]);
   const error = Object.assign(new Error(`${command} timed out after ${timeout}ms`), { code: "ETIMEDOUT" });
   return { status: null, signal: (proc.signalCode as NodeJS.Signals | null) ?? "SIGTERM", stdout: out, stderr: err, error };
 }

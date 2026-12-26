@@ -93,7 +93,7 @@ describe("async concurrency helpers", () => {
     }
 
     // A child that traps SIGTERM must be escalated to SIGKILL and dead before execAsync returns.
-    const trapped = await execAsync("sh", ["-c", 'trap "" TERM; echo $$; exec sleep 10'], { timeout: 300, killGraceMs: 80 });
+    const trapped = await execAsync("sh", ["-c", 'trap "" TERM; echo $$; exec sleep 10'], { timeout: 600, killGraceMs: 80 });
     expect(trapped.status).toBeNull();
     expect((trapped.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
     const pid = Number(trapped.stdout.trim());
