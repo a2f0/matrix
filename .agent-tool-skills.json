@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "agentToolVersion": "0.1.116",
+  "agentToolVersion": "0.1.117",
   "files": {
-    ".agents/skills/cross-agent-review/SKILL.md": "9641c798b5b4c6aabdecfee7439c96821527a2c4182df61bf5b339502aa6e33e",
+    ".agents/skills/cross-agent-review/SKILL.md": "09dec893cee082876f0c2bdd7e11d77ab7f0dd89178ce8635c7bda382fe7968b",
     ".agents/skills/open-pr/SKILL.md": "72c42cbd5ee39dc64c34f133ba7ba7a08d9bf5ee851ba388ec0a7c456e12fc81",
     ".agents/skills/reset/SKILL.md": "0f442e4276308cbb5b04a27234ff61143460b1ebf4927a2c3ae92e77b273818b",
     ".agents/skills/ship-pr/SKILL.md": "3d299048c7dff18dd6bdfe7beca79c380f78dcc0e11edca972df0ceae3b47b42",
     ".agents/skills/squash-merge/SKILL.md": "10f7b9831f6d6b03d4c07edf67bdc8cfa53577e5d96d2b34531f10c9e46eaaf7",
-    ".claude/skills/cross-agent-review/SKILL.md": "9641c798b5b4c6aabdecfee7439c96821527a2c4182df61bf5b339502aa6e33e",
+    ".claude/skills/cross-agent-review/SKILL.md": "09dec893cee082876f0c2bdd7e11d77ab7f0dd89178ce8635c7bda382fe7968b",
     ".claude/skills/open-pr/SKILL.md": "72c42cbd5ee39dc64c34f133ba7ba7a08d9bf5ee851ba388ec0a7c456e12fc81",
     ".claude/skills/reset/SKILL.md": "0f442e4276308cbb5b04a27234ff61143460b1ebf4927a2c3ae92e77b273818b",
     ".claude/skills/ship-pr/SKILL.md": "3d299048c7dff18dd6bdfe7beca79c380f78dcc0e11edca972df0ceae3b47b42",
