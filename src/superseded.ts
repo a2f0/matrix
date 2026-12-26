@@ -31,6 +31,12 @@ const SUPERSEDED: ReadonlyArray<{ id: string; pattern: RegExp; replacement: stri
     pattern: /url\."?https:\/\/github\.com\/?"?\.[iI]nstead[oO]f/,
     replacement: "SSH through ssh.github.com:443 (matrix docs/health.md#github-over-ssh)",
   },
+  // agent-tool 0.1.116 replaced unpinned bunx @a2f0/agent-tool@latest fallbacks in skills with the pinned CLI.
+  {
+    id: "agent-tool-latest",
+    pattern: /@a2f0\/agent-tool@latest\b/,
+    replacement: "the checkout's pinned agent-tool (bun run agent-tool or node_modules/.bin/agent-tool)",
+  },
 ];
 
 function patternHits(documents: ReadonlyArray<{ file: string; lines: string[] }>, pattern: RegExp, exempt?: RegExp): string[] {

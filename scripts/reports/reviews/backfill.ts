@@ -15,7 +15,8 @@ const FAILURE_REASONS = KNOWN_FAILURE_REASONS;
 const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 // Match agent-tool review invocations at shell command position (mutually exclusive value branches avoid backtracking).
 const REVIEW_CMD_RE =
-  /(?:^|&&|\|\||[;&\n({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+(?:@a2f0\/)?|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:(?:[^\s;&|\n]*\/)?agent-tool|(?:[^\s;&|\n]*\/)?src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
+  /(?:^|&&|\|\||[;&\n({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+(?:@a2f0\/)?|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:(?:[^\s;&|\n]*\/)?agent-tool|(?:[^\s;&|\n]*\/)?src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(auto|agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
+const ALL_REVIEWERS: ReadonlySet<string> = new Set(REVIEWERS);
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
 const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
 const SHELL_BG_RE = /(?:^|[^>&|])&(?![&>\d])/;
@@ -212,6 +213,7 @@ interface ReviewInvocationMatch {
   readonly index: number;
   readonly text: string;
   readonly reviewer: string;
+  readonly accepts: ReadonlySet<string>;
 }
 
 function legacyReviewerName(legacy: string | undefined): string {
@@ -220,11 +222,44 @@ function legacyReviewerName(legacy: string | undefined): string {
   return "opencode";
 }
 
+function parseReviewerList(raw: string | undefined): string[] | null {
+  if (!raw) return null;
+  const names = raw.toLowerCase().split(",").filter(Boolean);
+  return names.length > 0 && names.every(name => ALL_REVIEWERS.has(name)) ? names : null;
+}
+
+function applyExclusions(tail: string, reviewer: string, allowed: Set<string>): void {
+  for (const match of tail.matchAll(/(?:^|[ \t])--exclude(?:=["']?([a-z,]+)["']?|[ \t]+["']?([a-z,]+)["']?)(?=$|[ \t])/gi)) {
+    const names = parseReviewerList(match[1] ?? match[2]);
+    if (!names) continue;
+    for (const excluded of names) {
+      if (excluded !== reviewer) allowed.delete(excluded);
+    }
+  }
+}
+
+function invocationAccepts(command: string, invocationEnd: number, reviewer: string): ReadonlySet<string> {
+  const tail = command.slice(invocationEnd).split(/(?:&&|\|\||[;|\n)])/)[0] ?? "";
+  let allowed: Set<string>;
+  if (reviewer === "auto") {
+    allowed = new Set(ALL_REVIEWERS);
+  } else {
+    const fallbackMatch = /(?:^|[ \t])--fallback(?:=["']?([a-z,]+)["']?|[ \t]+["']?([a-z,]+)["']?)?(?=$|[ \t])/i.exec(tail);
+    if (!fallbackMatch) return new Set([reviewer]);
+    const explicit = parseReviewerList(fallbackMatch[1] ?? fallbackMatch[2]);
+    allowed = explicit ? new Set([reviewer, ...explicit]) : new Set(ALL_REVIEWERS);
+  }
+  applyExclusions(tail, reviewer, allowed);
+  return allowed;
+}
+
 function findReviewInvocations(command: string): ReviewInvocationMatch[] {
   const matches: ReviewInvocationMatch[] = [];
   for (const match of command.matchAll(REVIEW_CMD_RE)) {
+    const index = match.index ?? 0;
     const reviewer = match[1] ?? legacyReviewerName(match[2]);
-    matches.push({ index: match.index ?? 0, text: match[0], reviewer });
+    const accepts = invocationAccepts(command, index + match[0].length, reviewer);
+    matches.push({ index, text: match[0], reviewer, accepts });
   }
   return matches;
 }
@@ -240,7 +275,7 @@ function targetDirForInvocation(command: string, invocation: ReviewInvocationMat
 /** Extract the effective repository directory for a review command (optionally scoped to `reviewer`). */
 export function extractTargetDir(command: string, cwd: string | null, reviewer?: string): string | null {
   const all = findReviewInvocations(command);
-  const selected = reviewer ? all.filter(item => item.reviewer === reviewer) : all;
+  const selected = reviewer ? all.filter(item => item.accepts.has(reviewer)) : all;
   if (selected.length === 0) return lastCdBefore(command, cwd);
   const resolved = new Set(selected.map(item => targetDirForInvocation(command, item, cwd)));
   return resolved.size === 1 ? [...resolved][0]! : null;
@@ -471,8 +506,8 @@ function registerDeferredLaunch(toolUse: ToolUseRecord, text: string, resultTs: 
   if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], { kind: "background", origin: toolUse });
 }
 
-function commandReviewers(command: string): Set<string> {
-  return new Set(findReviewInvocations(command).map(item => item.reviewer));
+function commandMatchesReviewer(command: string, reviewer: string): boolean {
+  return findReviewInvocations(command).some(item => item.accepts.has(reviewer));
 }
 
 function collectBackgroundOrigins(toolUse: ToolUseRecord, state: TranscriptScanState): LinkedLaunch[] {
@@ -502,7 +537,7 @@ function collectCandidateOrigins(toolUse: ToolUseRecord, resultTs: string | null
 }
 
 function selectOriginForReceipt(candidates: readonly LinkedLaunch[], reviewer: string): LinkedLaunch | null {
-  const matching = candidates.filter(candidate => commandReviewers(candidate.origin.command).has(reviewer));
+  const matching = candidates.filter(candidate => commandMatchesReviewer(candidate.origin.command, reviewer));
   const current = matching.filter(candidate => candidate.kind === "current");
   if (current.length === 1) return current[0]!;
   if (matching.length === 1) return matching[0]!;

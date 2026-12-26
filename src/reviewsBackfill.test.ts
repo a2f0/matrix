@@ -593,6 +593,118 @@ describe("reviews backfill", () => {
     });
   });
 
+  test("links review auto and --fallback multi-receipt runs while honoring explicit fallback lists", () => {
+    const root = tempDir("reviews-backfill-auto-fallback");
+    const file = path.join(root, "fallback.jsonl");
+    const agyFailedReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "agy",
+      model: null,
+      effort: "xhigh",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_A,
+      verdict: null,
+      reason: "quota",
+      durationMs: 12_000,
+    });
+    const claudeOkReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "claude",
+      model: "claude-opus-5-6",
+      effort: "xhigh",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_A,
+      verdict: "CLEAN",
+      durationMs: 45_000,
+    });
+    const autoClaudeReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "claude",
+      model: "claude-opus-5-6",
+      effort: "high",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_B,
+      verdict: "MINOR",
+      durationMs: 30_000,
+    });
+    const unrelatedCodexReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "codex",
+      model: null,
+      effort: "high",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_C,
+      verdict: "CLEAN",
+      durationMs: 25_000,
+    });
+    writeFileSync(
+      file,
+      jsonl([
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T10:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix",
+          gitBranch: "feat/fallback",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_fb", name: "Bash", input: { command: "bun run agent-tool --repo checkouts/agent-tool review agy --fallback" } },
+            ],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T10:01:00.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_fb", content: `${agyFailedReceipt}\n${claudeOkReceipt}` }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T11:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix",
+          gitBranch: "feat/auto",
+          message: {
+            content: [{ type: "tool_use", id: "tu_auto", name: "Bash", input: { command: "bun run agent-tool review auto high --exclude agy" } }],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T11:00:35.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_auto", content: autoClaudeReceipt }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T12:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix",
+          message: {
+            content: [{ type: "tool_use", id: "tu_narrow", name: "Bash", input: { command: "bun run agent-tool review agy --fallback opencode" } }],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T12:00:30.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_narrow", content: unrelatedCodexReceipt }] },
+        },
+      ]),
+    );
+
+    expect(extractTargetDir("bun run agent-tool --repo checkouts/agent-tool review auto", "/Users/a2f0/github/matrix", "claude")).toBe(
+      "/Users/a2f0/github/matrix/checkouts/agent-tool",
+    );
+    expect(extractTargetDir("bun run agent-tool --repo checkouts/agent-tool review agy --fallback", "/Users/a2f0/github/matrix", "claude")).toBe(
+      "/Users/a2f0/github/matrix/checkouts/agent-tool",
+    );
+
+    const parsed = parseTranscriptFile(file, dir => (dir?.includes("agent-tool") ? "a2f0/agent-tool" : "a2f0/matrix"));
+    expect(parsed.unlinked).toBe(1);
+    expect(parsed.invalid).toBe(0);
+    expect(parsed.reviews).toHaveLength(3);
+    const fbAgy = parsed.reviews.find(r => r.receipt.reviewer === "agy" && r.receipt.headCommit === HEAD_A)!;
+    const fbClaude = parsed.reviews.find(r => r.receipt.reviewer === "claude" && r.receipt.headCommit === HEAD_A)!;
+    const autoClaude = parsed.reviews.find(r => r.receipt.reviewer === "claude" && r.receipt.headCommit === HEAD_B)!;
+    expect(fbAgy).toMatchObject({ repo: "a2f0/agent-tool", outcome: { status: "failed", reason: "quota" }, durationMs: 12_000 });
+    expect(fbClaude).toMatchObject({ repo: "a2f0/agent-tool", outcome: { status: "reviewed", verdict: "CLEAN" }, durationMs: 45_000 });
+    expect(autoClaude).toMatchObject({ repo: "a2f0/matrix", branch: "feat/auto", outcome: { status: "reviewed", verdict: "MINOR" }, durationMs: 30_000 });
+  });
+
   test(
     "CLI honors AGENT_TOOL_REVIEWS_DIR and rejects missing or non-directory --source",
     () => {
