@@ -38,7 +38,8 @@ which an older matrix could leave, is reported by `start`, `record`, and
 selected repository, all of them by default: a ready checkout starts `pending`
 at its current commit, and any other is `skipped` with the reason `status`
 gives, such as `on branch feat/x` or `checkout missing; run sync`. A checkout
-whose installed agent-tool differs from its pin gets a note to reinstall.
+whose `node_modules` lags its agent-tool pin or `bun.lock` gets a note to
+reinstall.
 
 ## Entries
 

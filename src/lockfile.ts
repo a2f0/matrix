@@ -14,7 +14,7 @@ interface StalePackage {
   readonly installed: string | null;
 }
 
-/** Whether `node_modules` matches every direct and workspace registry dependency in `bun.lock`. */
+/** Whether `node_modules` matches every direct and workspace `dependencies`/`devDependencies` registry entry in `bun.lock` (excluding `optionalDependencies` and `peerDependencies`). */
 export interface LockfileInstall {
   readonly lockfile: "bun.lock";
   readonly current: boolean;
@@ -79,23 +79,44 @@ function readSafe(file: string): string | undefined {
   }
 }
 
-function lookupLocked(packages: Record<string, unknown>, wsName: string | undefined, wsRel: string, depName: string): ResolvedTarget | undefined {
+function matchesPlatformField(constraint: unknown, current: string): boolean {
+  const values = typeof constraint === "string" ? [constraint] : Array.isArray(constraint) ? constraint.filter(item => typeof item === "string") : [];
+  if (values.length === 0) return true;
+  if (values.some(item => item === `!${current}`)) return false;
+  const allowed = values.filter(item => !item.startsWith("!"));
+  return allowed.length === 0 || allowed.includes(current);
+}
+
+function matchesPlatform(meta: Record<string, unknown> | undefined, platform: string, arch: string): boolean {
+  return !meta || (matchesPlatformField(meta.os, platform) && matchesPlatformField(meta.cpu, arch));
+}
+
+function lookupLocked(
+  packages: Record<string, unknown>,
+  wsName: string | undefined,
+  wsRel: string,
+  depName: string,
+  platform: string,
+  arch: string,
+): ResolvedTarget | undefined {
   const keys = [...(wsName ? [`${wsName}/${depName}`] : []), ...(wsRel ? [`${wsRel}/${depName}`] : []), depName];
   for (const key of keys) {
     const entry = packages[key];
-    if (Array.isArray(entry) && typeof entry[0] === "string") return parseResolvedSpec(entry[0]);
+    if (Array.isArray(entry) && typeof entry[0] === "string") {
+      return matchesPlatform(object(entry[2]), platform, arch) ? parseResolvedSpec(entry[0]) : undefined;
+    }
   }
   return undefined;
 }
 
-function workspaceDeps(workspace: Record<string, unknown>): Array<[string, string]> {
+function workspaceDeps(workspace: Record<string, unknown>): string[] {
   const seen = new Set<string>();
-  const deps: Array<[string, string]> = [];
+  const deps: string[] = [];
   for (const section of ["dependencies", "devDependencies"]) {
     for (const [name, range] of Object.entries(object(workspace[section]) ?? {})) {
       if (seen.has(name) || typeof range !== "string" || NON_REGISTRY_RANGE.test(range)) continue;
       seen.add(name);
-      deps.push([name, range]);
+      deps.push(name);
     }
   }
   return deps;
@@ -110,11 +131,18 @@ function formatMismatch(expected: ResolvedTarget, installed: ResolvedTarget | un
   return { locked: expected.version, installed: installed.version };
 }
 
-function staleInWorkspace(directory: string, wsRel: string, workspace: Record<string, unknown>, packages: Record<string, unknown>): StalePackage[] {
+function staleInWorkspace(
+  directory: string,
+  wsRel: string,
+  workspace: Record<string, unknown>,
+  packages: Record<string, unknown>,
+  platform: string,
+  arch: string,
+): StalePackage[] {
   const wsName = typeof workspace.name === "string" ? workspace.name : undefined;
   const stale: StalePackage[] = [];
-  for (const [depName] of workspaceDeps(workspace)) {
-    const expected = lookupLocked(packages, wsName, wsRel, depName);
+  for (const depName of workspaceDeps(workspace)) {
+    const expected = lookupLocked(packages, wsName, wsRel, depName, platform, arch);
     if (!expected) continue;
     const mismatch = formatMismatch(expected, readInstalled(directory, wsRel, depName));
     if (!mismatch) continue;
@@ -133,11 +161,12 @@ function compareStale(left: StalePackage, right: StalePackage): number {
 }
 
 /**
- * Compare every direct and workspace registry dependency locked in `bun.lock`
- * against the installed `node_modules` tree. Returns undefined when the
- * directory has no `bun.lock`.
+ * Compare every direct and workspace `dependencies` and `devDependencies`
+ * registry entry locked in `bun.lock` (excluding `optionalDependencies`,
+ * `peerDependencies`, and packages excluded by `os`/`cpu`) against the
+ * installed `node_modules` tree. Returns undefined without `bun.lock`.
  */
-export function lockfileInstall(directory: string): LockfileInstall | undefined {
+export function lockfileInstall(directory: string, platform = process.platform, arch = process.arch): LockfileInstall | undefined {
   const lockPath = path.join(directory, "bun.lock");
   if (!existsSync(lockPath)) return undefined;
   let parsed: Record<string, unknown> | undefined;
@@ -154,7 +183,7 @@ export function lockfileInstall(directory: string): LockfileInstall | undefined 
   const stale: StalePackage[] = [];
   for (const [wsRel, value] of Object.entries(workspaces)) {
     const workspace = object(value);
-    if (workspace) stale.push(...staleInWorkspace(directory, wsRel, workspace, packages));
+    if (workspace) stale.push(...staleInWorkspace(directory, wsRel, workspace, packages, platform, arch));
   }
   stale.sort(compareStale);
   return {

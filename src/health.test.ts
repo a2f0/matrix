@@ -380,10 +380,10 @@ test("surfaces stale unsynced review ledger events in health suggestions and mar
   expect(markdownHealth(fresh)).toContain("- Review sync (tearleads-reviews-prod): 2 pending events, oldest 1h ago.");
 });
 
-test("reports a stale workspace agent-tool install in health suggestions and markdown", () => {
+test("reports a stale workspace agent-tool or bun.lock install in health suggestions and markdown", () => {
   const stale = assessHealth({
     statuses: [status("a2f0/one")],
-    workspaceAgentTool: { pinned: "0.1.109", installed: "0.1.107", current: false },
+    workspaceInstall: { agentTool: { pinned: "0.1.109", installed: "0.1.107", current: false } },
     unmanaged: [],
     audit: cleanAudit,
     retro: quietRetro,
@@ -393,9 +393,25 @@ test("reports a stale workspace agent-tool install in health suggestions and mar
   expect(stale.suggestions).toEqual(["Reinstall dependencies in workspace; their node_modules lag their pinned packages or lockfile."]);
   expect(markdownHealth(stale)).toContain("- Checkouts: 1 of 1 ready; stale installs in workspace; no unmanaged entries.");
 
+  const staleLock = assessHealth({
+    statuses: [status("a2f0/one")],
+    workspaceInstall: {
+      agentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+      install: { lockfile: "bun.lock", current: false, staleCount: 1, stale: [{ package: "playwright", locked: "1.66.1", installed: null }] },
+    },
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+  });
+  expect(staleLock.ok).toBe(false);
+  expect(staleLock.checkouts.staleInstalls).toEqual(["workspace"]);
+
   const current = assessHealth({
     statuses: [status("a2f0/one")],
-    workspaceAgentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+    workspaceInstall: {
+      agentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+      install: { lockfile: "bun.lock", current: true, staleCount: 0, stale: [] },
+    },
     unmanaged: [],
     audit: cleanAudit,
     retro: quietRetro,

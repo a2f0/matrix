@@ -1,6 +1,6 @@
 import type { Audit } from "./audit";
 import { branchesLine, branchSuggestions, type RemoteBranches } from "./branches";
-import { type AgentToolInstall, type CheckoutStatus, notReady, staleInstalls, type WorkspaceInstall } from "./checkouts";
+import { type CheckoutStatus, notReady, staleInstalls, type WorkspaceInstall } from "./checkouts";
 import type { GitTransport } from "./gitTransport";
 import type { ReviewSyncHealth } from "./reviewSync";
 import type { Recurrence, Retro } from "./sweepRetro";
@@ -41,9 +41,7 @@ export type DefaultBranchHealth =
 
 export interface HealthInputs {
   readonly statuses: CheckoutStatus[];
-  /** The workspace's own agent-tool pin and installed version, when package.json pins one. */
-  readonly workspaceAgentTool?: AgentToolInstall;
-  /** The workspace's agent-tool pin and bun.lock install state; supersedes workspaceAgentTool when provided. */
+  /** The workspace's agent-tool pin and bun.lock install state. */
   readonly workspaceInstall?: WorkspaceInstall;
   readonly unmanaged: string[];
   readonly audit: Audit;
@@ -232,7 +230,7 @@ export function assessHealth(inputs: HealthInputs): Health {
     const reason = notReady(status);
     return reason === undefined ? [] : [{ repo: status.repo, reason }];
   });
-  const stale = staleInstalls(inputs.statuses, inputs.workspaceInstall ?? inputs.workspaceAgentTool);
+  const stale = staleInstalls(inputs.statuses, inputs.workspaceInstall);
   const low = inputs.disk !== undefined && inputs.disk.free < MIN_FREE_DISK_GIB * GIB;
   const leftover = inputs.running ? leftoverRepos(inputs.running) : [];
   const suggestions = [...machineSuggestions(inputs, low, leftover), ...checkoutSuggestions(inputs, notReadyList, stale), ...followUpSuggestions(inputs)];

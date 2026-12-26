@@ -75,6 +75,23 @@ describe("startSweep", () => {
       at(1),
     );
     expect(lockStale.repos[0]!.notes).toEqual(["node_modules lags bun.lock (1 stale: playwright); run the checkout's install before its scripts"]);
+    const bothAgentTool = startSweep(
+      root,
+      "chore/lock-dedup",
+      ["a2f0/two"],
+      () => ({
+        ...statuses["a2f0/two"]!,
+        install: {
+          lockfile: "bun.lock",
+          current: false,
+          staleCount: 1,
+          stale: [{ package: "@a2f0/agent-tool", locked: "0.1.21", installed: "0.1.19" }],
+        },
+      }),
+      {},
+      at(2),
+    );
+    expect(bothAgentTool.repos[0]!.notes).toEqual(["node_modules holds agent-tool 0.1.19, pinned 0.1.21; run the checkout's install before its scripts"]);
   });
 
   test("keeps ledgers private in the Git common directory, never in the worktree", () => {

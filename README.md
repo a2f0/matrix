@@ -79,7 +79,9 @@ a local change that needs attention. Entries under `checkouts/` that the
 manifest does not manage are listed as `unmanaged` and left alone.
 For the workspace (`workspace`) and each checkout, `agentTool` compares any
 `@a2f0/agent-tool` pin with `node_modules` and `install` compares every direct
-and workspace registry dependency in `bun.lock` with `node_modules`.
+and workspace `dependencies` and `devDependencies` registry entry in `bun.lock`
+(excluding `optionalDependencies`, `peerDependencies`, and other-platform
+entries) with `node_modules`.
 `staleInstalls` lists those that lag either (`workspace` for the matrix root);
 reinstall dependencies there, which `sync` never does.
 

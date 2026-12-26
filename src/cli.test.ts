@@ -423,6 +423,25 @@ test("status and health report when the workspace's own agent-tool install lags 
     workspace: { agentTool: { pinned: MINIMUM_AGENT_TOOL, installed: MINIMUM_AGENT_TOOL, current: true } },
     staleInstalls: ["a2f0/good"],
   });
+
+  // Root bun.lock drift alone also flags "workspace" even when agent-tool is current.
+  writeFileSync(
+    path.join(root, "bun.lock"),
+    `${JSON.stringify({
+      lockfileVersion: 3,
+      workspaces: { "": { name: "matrix", devDependencies: { playwright: "1.66.1" } } },
+      packages: { playwright: ["playwright@1.66.1", "", {}, "sha512-x"] },
+    })}\n`,
+  );
+  const lockRun = fakeServices();
+  expect(await main(["status", "good"], root, undefined, lockRun.services)).toBe(0);
+  expect(JSON.parse(lockRun.writes.join(""))).toMatchObject({
+    workspace: {
+      agentTool: { current: true },
+      install: { lockfile: "bun.lock", current: false, staleCount: 1, stale: [{ package: "playwright", locked: "1.66.1", installed: null }] },
+    },
+    staleInstalls: ["workspace", "a2f0/good"],
+  });
 });
 
 test("dispatches help, and rejects unknown commands and sweep actions", async () => {

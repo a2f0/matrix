@@ -307,12 +307,13 @@ function resolveCatalogPin(root: Record<string, unknown> | undefined, spec: stri
 /** Workspace members that declare `@a2f0/agent-tool` with a different pin than the root. */
 function workspaceAgentToolPinProblems(checkout: Checkout, rootPin: string | undefined): string[] {
   if (rootPin === undefined) return [];
+  const expected = resolveCatalogPin(checkout.packageJson, rootPin, AGENT_TOOL);
   const problems: string[] = [];
   for (const file of workspaceMemberFiles(checkout)) {
     const raw = dependency(parseObject(checkout.read(file)), AGENT_TOOL);
     if (raw === undefined) continue;
     const memberPin = resolveCatalogPin(checkout.packageJson, raw, AGENT_TOOL);
-    if (memberPin !== rootPin) problems.push(`${file} pins ${memberPin}, expected ${rootPin} to match root package.json`);
+    if (memberPin !== expected) problems.push(`${file} pins ${memberPin}, expected ${expected} to match root package.json`);
   }
   return problems;
 }

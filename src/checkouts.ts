@@ -227,16 +227,10 @@ function isStaleInstall(agentTool?: AgentToolInstall, install?: LockfileInstall)
   return Boolean((agentTool && !agentTool.current) || (install && !install.current));
 }
 
-function workspaceStale(workspace?: AgentToolInstall | WorkspaceInstall): boolean {
-  if (!workspace) return false;
-  if ("pinned" in workspace) return !workspace.current;
-  return isStaleInstall(workspace.agentTool, workspace.install);
-}
-
 /** Workspace and checkouts whose node_modules lag their agent-tool pin or bun.lock. */
-export function staleInstalls(statuses: CheckoutStatus[], workspace?: AgentToolInstall | WorkspaceInstall): string[] {
+export function staleInstalls(statuses: CheckoutStatus[], workspace?: WorkspaceInstall): string[] {
   return [
-    ...(workspaceStale(workspace) ? ["workspace"] : []),
+    ...(workspace && isStaleInstall(workspace.agentTool, workspace.install) ? ["workspace"] : []),
     ...statuses.filter(status => isStaleInstall(status.agentTool, status.install)).map(status => status.repo),
   ];
 }

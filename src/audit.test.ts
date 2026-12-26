@@ -211,6 +211,16 @@ describe("audit", () => {
     expect(failures(memberDrift, ["agent-tool-pin"])["agent-tool-pin"]).toBe(
       `packages/web/package.json pins 0.1.9, expected ${MINIMUM_AGENT_TOOL} to match root package.json`,
     );
+
+    const catalogRoot = checkout("catalog-root", {
+      "package.json": JSON.stringify({
+        workspaces: ["packages/*"],
+        devDependencies: { "@a2f0/agent-tool": "catalog:" },
+        catalog: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+      }),
+      "packages/docs/package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "catalog:" } }),
+    });
+    expect(failures(catalogRoot, ["agent-tool-pin"])["agent-tool-pin"]).toBe("pin 'catalog:' is not an exact version");
   });
 
   test("checks generated harness permissions and a CI check for them", () => {

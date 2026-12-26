@@ -78,8 +78,13 @@ export function parseUpdate(values: Record<string, string>, lists: Record<string
   return update;
 }
 
-function lockfileNote(lock: CheckoutStatus["install"]): string | undefined {
+function isOnlyAgentTool(lock: NonNullable<CheckoutStatus["install"]>): boolean {
+  return !lock.error && lock.staleCount === lock.stale.length && lock.stale.every(entry => entry.package === "@a2f0/agent-tool");
+}
+
+function lockfileNote(lock: CheckoutStatus["install"], pinStale: boolean): string | undefined {
   if (!lock || lock.current) return undefined;
+  if (pinStale && isOnlyAgentTool(lock)) return undefined;
   if (lock.error) return `${lock.error}; run the checkout's install before its scripts`;
   const sample = lock.stale
     .slice(0, 3)
@@ -91,12 +96,13 @@ function lockfileNote(lock: CheckoutStatus["install"]): string | undefined {
 
 function installNotes(status: CheckoutStatus): string[] {
   const notes: string[] = [];
-  if (status.agentTool && !status.agentTool.current) {
+  const pinStale = Boolean(status.agentTool && !status.agentTool.current);
+  if (pinStale && status.agentTool) {
     notes.push(
       `node_modules holds agent-tool ${status.agentTool.installed ?? "none"}, pinned ${status.agentTool.pinned}; run the checkout's install before its scripts`,
     );
   }
-  const lockNote = lockfileNote(status.install);
+  const lockNote = lockfileNote(status.install, pinStale);
   if (lockNote) notes.push(lockNote);
   return notes;
 }

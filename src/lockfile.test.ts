@@ -90,10 +90,74 @@ describe("lockfileInstall", () => {
     expect(lockfileInstall(root)).toEqual({ lockfile: "bun.lock", current: true, staleCount: 0, stale: [] });
   });
 
-  test("reports malformed bun.lock without throwing", () => {
-    const root = tempDir("matrix-badlock");
-    writeFileSync(path.join(root, "bun.lock"), "{ not valid");
-    expect(lockfileInstall(root)).toMatchObject({ lockfile: "bun.lock", current: false, staleCount: 0 });
-    expect(lockfileInstall(root)?.error).toContain("could not parse bun.lock");
+  test("skips packages whose os or cpu metadata excludes the current platform", () => {
+    const root = tempDir("matrix-platform");
+    writeFileSync(
+      path.join(root, "bun.lock"),
+      JSON.stringify({
+        lockfileVersion: 3,
+        workspaces: {
+          "": {
+            name: "root",
+            dependencies: {
+              "linux-only": "1.0.0",
+              "not-darwin": "1.0.0",
+              "x64-only": "1.0.0",
+              "darwin-arm64": "1.0.0",
+            },
+          },
+        },
+        packages: {
+          "linux-only": ["linux-only@1.0.0", "", { os: "linux" }, "sha512-x"],
+          "not-darwin": ["not-darwin@1.0.0", "", { os: ["!darwin"] }, "sha512-x"],
+          "x64-only": ["x64-only@1.0.0", "", { cpu: "x64" }, "sha512-x"],
+          "darwin-arm64": ["darwin-arm64@1.0.0", "", { os: ["darwin"], cpu: ["arm64"] }, "sha512-x"],
+        },
+      }),
+    );
+
+    expect(lockfileInstall(root, "darwin", "arm64")).toEqual({
+      lockfile: "bun.lock",
+      current: false,
+      staleCount: 1,
+      stale: [{ package: "darwin-arm64", locked: "1.0.0", installed: null }],
+    });
+    installPackage(root, "", "darwin-arm64", "1.0.0");
+    expect(lockfileInstall(root, "darwin", "arm64")).toEqual({ lockfile: "bun.lock", current: true, staleCount: 0, stale: [] });
+  });
+
+  test("caps reported stale entries at 20 while preserving total staleCount", () => {
+    const root = tempDir("matrix-cap");
+    const dependencies: Record<string, string> = {};
+    const packages: Record<string, unknown> = {};
+    for (let index = 1; index <= 25; index++) {
+      const name = `pkg-${String(index).padStart(2, "0")}`;
+      dependencies[name] = "1.0.0";
+      packages[name] = [`${name}@1.0.0`, "", {}, "sha512-x"];
+    }
+    writeFileSync(path.join(root, "bun.lock"), JSON.stringify({ lockfileVersion: 3, workspaces: { "": { name: "root", dependencies } }, packages }));
+    const result = lockfileInstall(root);
+    expect(result?.current).toBe(false);
+    expect(result?.staleCount).toBe(25);
+    expect(result?.stale).toHaveLength(20);
+    expect(result?.stale[0]?.package).toBe("pkg-01");
+    expect(result?.stale.at(-1)?.package).toBe("pkg-20");
+  });
+
+  test("reports malformed or incomplete bun.lock without throwing", () => {
+    const bad = tempDir("matrix-badlock");
+    writeFileSync(path.join(bad, "bun.lock"), "{ not valid");
+    expect(lockfileInstall(bad)).toMatchObject({ lockfile: "bun.lock", current: false, staleCount: 0 });
+    expect(lockfileInstall(bad)?.error).toContain("could not parse bun.lock");
+
+    const missing = tempDir("matrix-incomplete");
+    writeFileSync(path.join(missing, "bun.lock"), JSON.stringify({ lockfileVersion: 3, workspaces: {} }));
+    expect(lockfileInstall(missing)).toEqual({
+      lockfile: "bun.lock",
+      current: false,
+      stale: [],
+      staleCount: 0,
+      error: "bun.lock is missing workspaces or packages",
+    });
   });
 });
