@@ -221,6 +221,26 @@ describe("audit", () => {
       "packages/docs/package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "catalog:" } }),
     });
     expect(failures(catalogRoot, ["agent-tool-pin"])["agent-tool-pin"]).toBe("pin 'catalog:' is not an exact version");
+
+    const namedAndNestedCatalogs = checkout("catalog-variants", {
+      "package.json": JSON.stringify({
+        workspaces: {
+          packages: ["packages/*"],
+          catalog: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+          catalogs: {
+            tools: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+            stale: { "@a2f0/agent-tool": "0.1.9" },
+          },
+        },
+        devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+      }),
+      "packages/default/package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "catalog:" } }),
+      "packages/named/package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "catalog:tools" } }),
+      "packages/drifted/package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "catalog:stale" } }),
+    });
+    expect(failures(namedAndNestedCatalogs, ["agent-tool-pin"])["agent-tool-pin"]).toBe(
+      `packages/drifted/package.json pins 0.1.9, expected ${MINIMUM_AGENT_TOOL} to match root package.json`,
+    );
   });
 
   test("checks generated harness permissions and a CI check for them", () => {

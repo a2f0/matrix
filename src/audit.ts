@@ -482,7 +482,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     id: "agent-tool-pin",
-    summary: `@a2f0/agent-tool is pinned exactly, at ${MINIMUM_AGENT_TOOL} or newer, with agent-tool.json and managed skills`,
+    summary: `@a2f0/agent-tool is pinned exactly (and identically across workspace members), at ${MINIMUM_AGENT_TOOL} or newer, with agent-tool.json and managed skills`,
     source: ONBOARDING,
     check: checkout => {
       if (isProducer(checkout)) return skip("publishes agent-tool and runs its source CLI");

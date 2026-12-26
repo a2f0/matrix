@@ -99,7 +99,7 @@ function lookupLocked(
   platform: string,
   arch: string,
 ): ResolvedTarget | undefined {
-  const keys = [...(wsName ? [`${wsName}/${depName}`] : []), ...(wsRel ? [`${wsRel}/${depName}`] : []), depName];
+  const keys = [...(wsRel && wsName ? [`${wsName}/${depName}`] : []), ...(wsRel ? [`${wsRel}/${depName}`] : []), depName];
   for (const key of keys) {
     const entry = packages[key];
     if (Array.isArray(entry) && typeof entry[0] === "string") {

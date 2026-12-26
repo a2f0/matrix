@@ -171,12 +171,29 @@ function screenshotSuggestions(links: ScreenshotLinks | undefined): string[] {
   return suggestions;
 }
 
+function installSuggestions(inputs: HealthInputs, stale: string[]): string[] {
+  const broken: Array<{ repo: string; error: string }> = [];
+  const brokenOnly = new Set<string>();
+  const record = (repo: string, agentTool: CheckoutStatus["agentTool"], install: CheckoutStatus["install"]) => {
+    if (!install?.error) return;
+    broken.push({ repo, error: install.error });
+    if (agentTool?.current !== false) brokenOnly.add(repo);
+  };
+  record("workspace", inputs.workspaceInstall?.agentTool, inputs.workspaceInstall?.install);
+  for (const status of inputs.statuses) record(status.repo, status.agentTool, status.install);
+  const reinstall = stale.filter(repo => !brokenOnly.has(repo));
+  return [
+    ...broken.map(({ repo, error }) => `Repair bun.lock in ${repo}: ${error}.`),
+    ...(reinstall.length > 0 ? [`Reinstall dependencies in ${list(reinstall)}; their node_modules lag their pinned packages or lockfile.`] : []),
+  ];
+}
+
 /** Suggestions about the checkouts themselves: their state, installs, screenshot links, repositories discovery adds or loses, and branches left on GitHub. */
 function checkoutSuggestions(inputs: HealthInputs, notReadyList: Array<{ repo: string; reason: string }>, stale: string[]): string[] {
   const suggestions: string[] = [];
   for (const { repo, reason } of notReadyList) suggestions.push(`Inspect ${repo} before the next sweep: ${reason}.`);
   suggestions.push(...defaultBranchSuggestions(inputs.defaultBranches ?? []));
-  if (stale.length > 0) suggestions.push(`Reinstall dependencies in ${list(stale)}; their node_modules lag their pinned packages or lockfile.`);
+  suggestions.push(...installSuggestions(inputs, stale));
   suggestions.push(...screenshotSuggestions(inputs.screenshots));
   for (const repo of inputs.discovery?.added ?? []) suggestions.push(`Onboard ${repo}: \`bun run discover --apply\`, then the onboarding steps in AGENTS.md.`);
   for (const repo of inputs.discovery?.notDiscovered ?? [])

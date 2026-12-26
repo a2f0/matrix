@@ -92,6 +92,40 @@ describe("startSweep", () => {
       at(2),
     );
     expect(bothAgentTool.repos[0]!.notes).toEqual(["node_modules holds agent-tool 0.1.19, pinned 0.1.21; run the checkout's install before its scripts"]);
+    const manyStale = startSweep(
+      root,
+      "chore/lock-many",
+      ["a2f0/one"],
+      () => ({
+        ...ready("a2f0/one"),
+        install: {
+          lockfile: "bun.lock",
+          current: false,
+          staleCount: 5,
+          stale: [
+            { package: "a", locked: "1.0.0", installed: null },
+            { package: "b", locked: "1.0.0", installed: null },
+            { package: "c", locked: "1.0.0", installed: null },
+            { package: "d", locked: "1.0.0", installed: null },
+          ],
+        },
+      }),
+      {},
+      at(3),
+    );
+    expect(manyStale.repos[0]!.notes).toEqual(["node_modules lags bun.lock (5 stale: a, b, c and 2 more); run the checkout's install before its scripts"]);
+    const brokenLock = startSweep(
+      root,
+      "chore/lock-broken",
+      ["a2f0/one"],
+      () => ({
+        ...ready("a2f0/one"),
+        install: { lockfile: "bun.lock", current: false, staleCount: 0, stale: [], error: "could not parse bun.lock: bad json" },
+      }),
+      {},
+      at(4),
+    );
+    expect(brokenLock.repos[0]!.notes).toEqual(["could not parse bun.lock: bad json; repair bun.lock before installing or running scripts"]);
   });
 
   test("keeps ledgers private in the Git common directory, never in the worktree", () => {

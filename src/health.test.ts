@@ -406,6 +406,19 @@ test("reports a stale workspace agent-tool or bun.lock install in health suggest
   expect(staleLock.ok).toBe(false);
   expect(staleLock.checkouts.staleInstalls).toEqual(["workspace"]);
 
+  const brokenLock = assessHealth({
+    statuses: [status("a2f0/one")],
+    workspaceInstall: {
+      agentTool: { pinned: "0.1.109", installed: "0.1.109", current: true },
+      install: { lockfile: "bun.lock", current: false, staleCount: 0, stale: [], error: "could not parse bun.lock: bad json" },
+    },
+    unmanaged: [],
+    audit: cleanAudit,
+    retro: quietRetro,
+  });
+  expect(brokenLock.ok).toBe(false);
+  expect(brokenLock.suggestions).toEqual(["Repair bun.lock in workspace: could not parse bun.lock: bad json."]);
+
   const current = assessHealth({
     statuses: [status("a2f0/one")],
     workspaceInstall: {

@@ -1,5 +1,6 @@
 import { type CheckoutStatus, notReady } from "./checkouts";
 import { findRepo } from "./manifest";
+import { AGENT_TOOL } from "./packageJson";
 import {
   appendUpdate,
   createLedger,
@@ -79,13 +80,13 @@ export function parseUpdate(values: Record<string, string>, lists: Record<string
 }
 
 function isOnlyAgentTool(lock: NonNullable<CheckoutStatus["install"]>): boolean {
-  return !lock.error && lock.staleCount === lock.stale.length && lock.stale.every(entry => entry.package === "@a2f0/agent-tool");
+  return !lock.error && lock.staleCount === lock.stale.length && lock.stale.every(entry => entry.package === AGENT_TOOL);
 }
 
 function lockfileNote(lock: CheckoutStatus["install"], pinStale: boolean): string | undefined {
   if (!lock || lock.current) return undefined;
   if (pinStale && isOnlyAgentTool(lock)) return undefined;
-  if (lock.error) return `${lock.error}; run the checkout's install before its scripts`;
+  if (lock.error) return `${lock.error}; repair bun.lock before installing or running scripts`;
   const sample = lock.stale
     .slice(0, 3)
     .map(entry => entry.package)
