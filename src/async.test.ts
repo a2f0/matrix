@@ -75,9 +75,17 @@ describe("async concurrency helpers", () => {
     expect(missing.status).toBeNull();
 
     const started = performance.now();
-    const slow = await execAsync("sh", ["-c", "sleep 5 & wait"], { timeout: 60 });
+    const slow = await execAsync("sh", ["-c", "sleep 5 & wait"], { timeout: 60, killGraceMs: 50 });
     expect(performance.now() - started).toBeLessThan(1_500);
     expect(slow.status).toBeNull();
     expect((slow.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
+
+    // A child that traps SIGTERM must be escalated to SIGKILL and dead before execAsync returns.
+    const trapped = await execAsync("sh", ["-c", 'trap "" TERM; echo $$; sleep 10'], { timeout: 60, killGraceMs: 60 });
+    expect(trapped.status).toBeNull();
+    expect((trapped.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
+    const pid = Number(trapped.stdout.trim());
+    expect(Number.isInteger(pid) && pid > 0).toBe(true);
+    expect(() => process.kill(pid, 0)).toThrow();
   });
 });

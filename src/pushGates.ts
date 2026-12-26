@@ -871,13 +871,13 @@ function strictFromResponses(protectionJson: string | undefined, rulesJson: stri
  */
 export async function strictFreshness(repo: string, branch: string, gh: GhAsync = runGhAsync): Promise<string[]> {
   const encoded = encodeURIComponent(branch);
-  const [protection, rules] = await Promise.all([
-    gh(["api", `repos/${repo}/branches/${encoded}/protection`]).catch((error: unknown) => {
-      // gh exits 1 with "Branch not protected" (HTTP 404) when no classic rule exists.
-      if (NOT_PROTECTED.test((error as Error).message)) return undefined;
-      throw error;
-    }),
-    gh(["api", `repos/${repo}/rules/branches/${encoded}`]),
-  ]);
+  let protection: string | undefined;
+  try {
+    protection = await gh(["api", `repos/${repo}/branches/${encoded}/protection`]);
+  } catch (error) {
+    // gh exits 1 with "Branch not protected" (HTTP 404) when no classic rule exists.
+    if (!NOT_PROTECTED.test((error as Error).message)) throw error;
+  }
+  const rules = await gh(["api", `repos/${repo}/rules/branches/${encoded}`]);
   return strictFromResponses(protection, rules);
 }

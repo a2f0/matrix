@@ -62,6 +62,9 @@ describe("openCheckout tracked cache parity with git ls-files", () => {
       [":(glob)**/*.md", ":(exclude,literal).agents/skills/ship-pr/SKILL.md", ":(exclude,glob).claude/**"],
       [":(literal)scripts/local.sh"],
       [":(literal)assets/brand"],
+      [":(glob)assets/brand"],
+      ["."],
+      ["./scripts/local.sh"],
       [":(glob).github/actions/**/action.yml", ":(glob).github/actions/**/action.yaml"],
       [":(glob)scripts/**/*.json"],
     ];

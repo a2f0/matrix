@@ -12,6 +12,8 @@ export interface ExecOptions {
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly timeout?: number;
+  /** Grace period between SIGTERM and SIGKILL on timeout; defaults to 2000ms. */
+  readonly killGraceMs?: number;
 }
 
 /** Default bound for concurrent fleet subprocesses across checkouts. */
@@ -37,6 +39,15 @@ export function createLimiter(limit: number): Limiter {
   let active = 0;
   let cancelled = false;
   const queue: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const acquire = async () => {
+    if (cancelled) throw new CancelledError();
+    if (active < max) {
+      active++;
+      return;
+    }
+    await new Promise<void>((resolve, reject) => queue.push({ resolve, reject }));
+    if (cancelled) throw new CancelledError();
+  };
   const release = () => {
     active--;
     const next = queue.shift();
@@ -50,12 +61,7 @@ export function createLimiter(limit: number): Limiter {
   };
   return {
     async run<T>(task: () => MaybePromise<T>): Promise<T> {
-      if (cancelled) throw new CancelledError();
-      if (active < max) {
-        active++;
-      } else {
-        await new Promise<void>((resolve, reject) => queue.push({ resolve, reject }));
-      }
+      await acquire();
       try {
         return await task();
       } finally {
@@ -92,64 +98,76 @@ export async function mapConcurrent<T, U>(items: readonly T[], limit: number, wo
   return results;
 }
 
-function terminateProcess(proc: ReturnType<typeof Bun.spawn>): ReturnType<typeof setTimeout> {
-  try {
-    proc.kill("SIGTERM");
-  } catch {
-    // Already exited.
-  }
-  const killTimer = setTimeout(() => {
+interface StreamRead {
+  readonly promise: Promise<string>;
+  cancel(): Promise<void>;
+}
+
+/** Read a UTF-8 stream through an owned reader so timeout cleanup can release it even if a grandchild inherits the pipe. */
+function readStream(stream: ReadableStream<Uint8Array>): StreamRead {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  const promise = (async () => {
+    let text = "";
     try {
-      proc.kill("SIGKILL");
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+      return text + decoder.decode();
     } catch {
-      // Already exited.
+      return text;
+    } finally {
+      reader.releaseLock();
     }
-  }, 2_000);
-  killTimer.unref?.();
-  return killTimer;
-}
-
-function cancelStream(stream: unknown): void {
-  const readable = stream as ReadableStream | null | undefined;
-  if (readable && typeof readable.cancel === "function") void readable.cancel().catch(() => {});
-}
-
-function createDeadline(
-  proc: ReturnType<typeof Bun.spawn>,
-  command: string,
-  timeout: number | undefined,
-): { promise: Promise<ExecResult> | undefined; clear: () => void } {
-  if (timeout === undefined || timeout <= 0) return { promise: undefined, clear: () => {} };
-  let termTimer: ReturnType<typeof setTimeout> | undefined;
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
-  const promise = new Promise<ExecResult>(resolve => {
-    termTimer = setTimeout(() => {
-      killTimer = terminateProcess(proc);
-      // Cancel inherited pipes so a surviving grandchild cannot hold execAsync open past the deadline.
-      cancelStream(proc.stdout);
-      cancelStream(proc.stderr);
-      const error = Object.assign(new Error(`${command} timed out after ${timeout}ms`), { code: "ETIMEDOUT" });
-      resolve({ status: null, signal: (proc.signalCode as NodeJS.Signals | null) ?? "SIGTERM", stdout: "", stderr: "", error });
-    }, timeout);
-    termTimer.unref?.();
-  });
+  })();
   return {
     promise,
-    clear: () => {
-      if (termTimer !== undefined) clearTimeout(termTimer);
-      if (killTimer !== undefined) clearTimeout(killTimer);
-    },
+    cancel: () => reader.cancel().catch(() => {}),
   };
 }
 
-async function readCompletion(proc: ReturnType<typeof Bun.spawn>): Promise<ExecResult> {
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout as ReadableStream).text(),
-    new Response(proc.stderr as ReadableStream).text(),
-    proc.exited,
-  ]);
+function safeKill(proc: ReturnType<typeof Bun.spawn>, signal: NodeJS.Signals): void {
+  try {
+    proc.kill(signal);
+  } catch {
+    // Already exited.
+  }
+}
+
+/** Send SIGTERM, escalate to SIGKILL after `graceMs`, and resolve once the direct child has exited. */
+async function killAndWait(proc: ReturnType<typeof Bun.spawn>, graceMs: number): Promise<void> {
+  safeKill(proc, "SIGTERM");
+  const killTimer = setTimeout(() => safeKill(proc, "SIGKILL"), Math.max(1, graceMs));
+  killTimer.unref?.();
+  try {
+    await proc.exited;
+  } finally {
+    clearTimeout(killTimer);
+  }
+}
+
+/** Wait for `proc.exited` up to `timeout` ms, returning true when the timeout fired first. */
+async function waitWithTimeout(proc: ReturnType<typeof Bun.spawn>, timeout: number): Promise<boolean> {
+  let expired = false;
+  let termTimer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<void>(resolve => {
+    termTimer = setTimeout(() => {
+      expired = true;
+      resolve();
+    }, timeout);
+    termTimer.unref?.();
+  });
+  await Promise.race([proc.exited.then(() => undefined), timedOut]);
+  if (termTimer !== undefined) clearTimeout(termTimer);
+  return expired;
+}
+
+async function finishExecution(proc: ReturnType<typeof Bun.spawn>, stdout: StreamRead, stderr: StreamRead): Promise<ExecResult> {
+  const [out, err, code] = await Promise.all([stdout.promise, stderr.promise, proc.exited]);
   const signal = (proc.signalCode as NodeJS.Signals | null) ?? null;
-  return { status: signal ? null : code, signal, stdout, stderr };
+  return { status: signal ? null : code, signal, stdout: out, stderr: err };
 }
 
 /** Run a subprocess asynchronously with ignored stdin, piped UTF-8 output, and optional timeout. */
@@ -166,14 +184,14 @@ export async function execAsync(command: string, args: string[], options: ExecOp
   } catch (error) {
     return { status: null, signal: null, stdout: "", stderr: "", error: error instanceof Error ? error : new Error(String(error)) };
   }
-  const deadline = createDeadline(proc, command, options.timeout);
-  try {
-    const completed = readCompletion(proc);
-    if (!deadline.promise) return await completed;
-    // Prevent unhandled rejections if completion settles after timeout cancellation.
-    void completed.catch(() => {});
-    return await Promise.race([completed, deadline.promise]);
-  } finally {
-    deadline.clear();
-  }
+  const stdout = readStream(proc.stdout as ReadableStream<Uint8Array>);
+  const stderr = readStream(proc.stderr as ReadableStream<Uint8Array>);
+  const timeout = options.timeout;
+  if (timeout === undefined || timeout <= 0) return finishExecution(proc, stdout, stderr);
+  if (!(await waitWithTimeout(proc, timeout))) return finishExecution(proc, stdout, stderr);
+  await killAndWait(proc, options.killGraceMs ?? 2_000);
+  await Promise.all([stdout.cancel(), stderr.cancel()]);
+  const [out, err] = await Promise.all([stdout.promise, stderr.promise]);
+  const error = Object.assign(new Error(`${command} timed out after ${timeout}ms`), { code: "ETIMEDOUT" });
+  return { status: null, signal: (proc.signalCode as NodeJS.Signals | null) ?? "SIGTERM", stdout: out, stderr: err, error };
 }

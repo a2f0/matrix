@@ -101,6 +101,9 @@ function prefixMatcher(pattern: string, icase: boolean): (file: string) => boole
   };
 }
 
+/** Relative dot segments (`.`, `..`, `./foo`, `a/./b`) delegate to Git for exact pathspec normalization. */
+const RELATIVE_SEGMENT = /(?:^|\/)\.\.?(?:\/|$)/;
+
 /**
  * Parse a Git pathspec into an in-memory predicate over tracked paths, or
  * undefined when it uses syntax we delegate back to `git ls-files`.
@@ -109,8 +112,9 @@ function parsePathspec(spec: string): ParsedPathspec | undefined {
   const magic = parseMagic(spec);
   if (!magic) return undefined;
   const { exclude, literal, glob, icase, pattern } = magic;
+  if (RELATIVE_SEGMENT.test(pattern)) return undefined;
   if (!literal && /[[\\]/.test(pattern)) return undefined;
-  if (literal || (!glob && !/[*?]/.test(pattern))) return { exclude, match: prefixMatcher(pattern, icase) };
+  if (literal || !/[*?]/.test(pattern)) return { exclude, match: prefixMatcher(pattern, icase) };
   const regex = globRegExp(pattern, glob, icase);
   return { exclude, match: file => regex.test(file) };
 }

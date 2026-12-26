@@ -616,14 +616,23 @@ const COMMANDS = new Map<string, Handler>([
       const rules = selectRules([], remote);
       const targets = workspaceTargets(root, manifest, []);
       const limiter = createLimiter(FLEET_CONCURRENCY);
+      const runFatal = <T>(task: () => MaybePromise<T>) =>
+        limiter.run(async () => {
+          try {
+            return await task();
+          } catch (error) {
+            limiter.cancel();
+            throw error;
+          }
+        });
       const [auditData, running, screenshots, discovery, defaultBranches, branches] = await Promise.all([
         preloadAudit(root, manifest.repos, rules, statusOf, services, limiter),
         teardownAll(targets, directory => limiter.run(() => services.teardown(root, directory, false)), false, targets.length || 1),
-        limiter.run(() => services.screenshotLinks(root)),
-        remote ? limiter.run(async () => planDiscovery(manifest, await services.listOwnerRepos(manifest.discover))) : Promise.resolve(undefined),
+        runFatal(() => services.screenshotLinks(root)),
+        remote ? runFatal(async () => planDiscovery(manifest, await services.listOwnerRepos(manifest.discover))) : Promise.resolve(undefined),
         remote
           ? Promise.all(
-              manifest.repos.filter(repo => statusOf(repo).present).map(repo => limiter.run(() => services.baseHealth(root, repo, checkoutPath(root, repo)))),
+              manifest.repos.filter(repo => statusOf(repo).present).map(repo => runFatal(() => services.baseHealth(root, repo, checkoutPath(root, repo)))),
             )
           : Promise.resolve(undefined),
         remote ? Promise.all(targets.map(target => limiter.run(() => remoteBranches(services, root, target)))) : Promise.resolve(undefined),
