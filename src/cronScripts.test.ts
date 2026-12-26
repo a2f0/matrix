@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ROOT } from "./cli";
 import { gitIn, gitInit, SPAWNS, tempDir } from "./testFixtures";
@@ -162,6 +162,71 @@ describe("matrix-health.sh", () => {
       expect(result.status).toBe(1);
       expect(result.stdout).toContain("matrix health: pinned Bun '0.0.1'");
       expect(calls()).toEqual([]);
+    },
+    SPAWNS,
+  );
+
+  test(
+    "fast-forwards a clean main workspace when origin advances and skips self-pull when dirty",
+    () => {
+      const root = workspace("matrix-a");
+      const pusher = path.join(temporary, "pusher");
+      gitIn(temporary, "clone", "-q", "-b", "main", path.join(temporary, "origins", "matrix-a.git"), pusher);
+      writeFileSync(path.join(pusher, "README.md"), "updated\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance");
+      gitIn(pusher, "push", "-q", "origin", "main");
+      const targetHead = gitIn(pusher, "rev-parse", "HEAD");
+
+      const updated = run(root, "matrix-health.sh");
+      expect(updated.status).toBe(0);
+      expect(gitIn(root, "rev-parse", "HEAD")).toBe(targetHead);
+      expect(calls()).toEqual([`${root}|install --frozen-lockfile`, `${root}|run --silent sync`, `${root}|run --silent health --remote --markdown`]);
+
+      // Dirty workspace is never touched by self-pull, yet health still runs.
+      writeFileSync(path.join(root, "local.tmp"), "wip\n");
+      const dirty = run(root, "matrix-health.sh");
+      expect(dirty.status).toBe(0);
+      expect(readFileSync(path.join(root, "local.tmp"), "utf8")).toBe("wip\n");
+    },
+    SPAWNS,
+  );
+
+  test(
+    "serializes concurrent jobs via the workspace lock and reclaims stale locks from dead PIDs",
+    async () => {
+      const root = workspace("matrix-a");
+      const lockDir = path.join(home, ".hermes", "locks");
+      const readyFile = path.join(temporary, "lock-ready");
+      const holder = spawn(
+        "bash",
+        [
+          "-c",
+          `. "${path.join(root, "scripts", "cron", "lib.sh")}"; cron_acquire_lock "${root}" "holder-job" || exit 1; touch "${readyFile}"; exec /bin/sleep 30`,
+        ],
+        {
+          env: { HOME: home, PATH: "/usr/bin:/bin", MATRIX_CRON_LOCK_DIR: lockDir },
+          stdio: "ignore",
+        },
+      );
+      try {
+        const deadline = Date.now() + 5_000;
+        while (!existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(25);
+        expect(existsSync(readyFile)).toBe(true);
+
+        const contended = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+        expect(contended.status).toBe(1);
+        expect(contended.stdout).toContain("timed out after 0s waiting for workspace lock held by 'holder-job'");
+      } finally {
+        holder.kill("SIGKILL");
+        await new Promise(resolve => holder.once("close", resolve));
+      }
+
+      // Now that holder is dead (killed with SIGKILL, leaving the lockdir behind), the next run reclaims it.
+      const recovered = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+      expect(recovered.status).toBe(0);
+      expect(recovered.stdout).toBe("HEALTH REPORT\n");
+      expect(readdirSync(lockDir)).toEqual([]);
     },
     SPAWNS,
   );

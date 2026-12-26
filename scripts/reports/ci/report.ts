@@ -221,6 +221,7 @@ export async function generateCiReport(options: CiReportOptions): Promise<CiRepo
 }
 
 function resolveRemote(mirrorR2: boolean, envFile: string | undefined): CiReportOptions["remote"] {
+  if (envFile && !mirrorR2) throw new Error("--r2-env-file requires --mirror-r2.");
   if (!mirrorR2) return null;
   const target = resolveR2PullTarget({ envFile });
   if (!target) throw new Error("R2 configuration is required with --mirror-r2.");

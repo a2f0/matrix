@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/scripts/github";
 import { runGh } from "../../../src/gh";
 import { plural } from "../../../src/text";
 import { profileCheckout } from "../contributions/update";
+import { writeFileAtomic } from "../shared/publish";
 import { type DayTraffic, fillWindow, parseTraffic, parseViews, recordTraffic, serializeTraffic, TRAFFIC_FILE } from "./history";
 
 const USAGE = `Usage: bun run traffic [--profile DIR]
@@ -51,10 +52,7 @@ function main(args: string[]) {
   // Taken after every fetch, so a run that crosses UTC midnight still covers the newest day GitHub reported.
   const asOf = new Date().toISOString();
   const traffic = recordTraffic(stored, asOf, fetched);
-  mkdirSync(path.dirname(file), { recursive: true });
-  // Replace the file whole, so an interrupted run leaves the previous history.
-  writeFileSync(`${file}.tmp`, serializeTraffic(traffic));
-  renameSync(`${file}.tmp`, file);
+  writeFileAtomic(file, serializeTraffic(traffic));
   const dates = [...new Set([...fetched.values()].flatMap(days => [...days.keys()]))].sort();
   const totals = [...fetched.values()]
     .flatMap(days => [...days.values()])

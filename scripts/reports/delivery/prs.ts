@@ -40,7 +40,7 @@ export function ghWithRetry(args: string[], gh: (args: string[]) => string = run
 }
 
 function defaultGraphql(query: string): unknown {
-  const raw = JSON.parse(ghWithRetry(["api", "graphql", "-f", `query=${query}`])) as { data?: unknown; errors?: unknown[] };
+  const raw = JSON.parse(runGh(["api", "graphql", "-f", `query=${query}`])) as { data?: unknown; errors?: unknown[] };
   if (raw.errors?.length) throw new Error(`GitHub GraphQL error: ${JSON.stringify(raw.errors)}`);
   if (!raw.data) throw new Error("GitHub returned no GraphQL data.");
   return raw.data;

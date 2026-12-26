@@ -10,16 +10,35 @@
 # in ~/.hermes/logs/matrix-space-cleanup/ (newest 30 runs).
 set -euo pipefail
 
-workspace="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+script_dir="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+workspace="$(CDPATH='' cd -P -- "$script_dir/../.." && pwd -P)"
+# shellcheck source=scripts/cron/lib.sh
+. "$script_dir/lib.sh"
+
+cron_sanitize_git_env
+BASE_PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$BASE_PATH"
+
 cd "$workspace" || { echo "matrix space cleanup: $workspace not found"; exit 1; }
 
-bun_version="$(sed -n 's/^bun = "\(.*\)"$/\1/p' .mise.toml)"
-bun_bin="$HOME/.local/share/mise/installs/bun/$bun_version/bin"
-if [ -z "$bun_version" ] || [ ! -x "$bun_bin/bun" ]; then
-  echo "matrix space cleanup: pinned Bun '$bun_version' from $workspace/.mise.toml is not installed at $bun_bin"
+cron_acquire_lock "$workspace" "matrix space cleanup" || exit 1
+trap cron_release_lock EXIT
+
+log_dir="$HOME/.hermes/logs/matrix-space-cleanup"
+mkdir -p "$log_dir"
+log="$log_dir/$(date +%Y-%m-%dT%H%M%S).txt"
+
+pull_rc=0
+cron_try_sync_clean_main "$workspace" "$BASE_PATH" "$log" || pull_rc=$?
+if [ "$pull_rc" -eq 3 ]; then
+  echo "WARN: could not fast-forward $workspace; continuing with current commit." >>"$log"
+fi
+
+if ! bun_bin="$(cron_bun_bin_for "$workspace" 2>&1)"; then
+  echo "matrix space cleanup: $bun_bin"
   exit 1
 fi
-export PATH="$bun_bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$bun_bin:$BASE_PATH"
 
 # The installed agent-tool must support --siblings/--min-age (>= 0.1.99).
 help="$(bun run --silent space --help 2>&1 || true)"
@@ -36,16 +55,10 @@ if [ "$(date +%u)" -eq 7 ]; then
   extra+=(--machine)
 fi
 
-log_dir="$HOME/.hermes/logs/matrix-space-cleanup"
-mkdir -p "$log_dir"
-log="$log_dir/$(date +%Y-%m-%dT%H%M%S).txt"
-
 status=0
-bun run --silent space --siblings --builds --min-age 8h ${extra[@]+"${extra[@]}"} --apply >"$log" 2>&1 || status=$?
+bun run --silent space --siblings --builds --min-age 8h ${extra[@]+"${extra[@]}"} --apply >>"$log" 2>&1 || status=$?
 
-# Keep the newest 30 reports. Report names are timestamps, so ls is safe here.
-# shellcheck disable=SC2012
-ls -1t "$log_dir"/*.txt 2>/dev/null | tail -n +31 | while IFS= read -r old; do rm -f -- "$old"; done
+cron_prune_logs "$log_dir" 30
 
 echo "Matrix nightly space cleanup${extra[*]:+ (with --machine)}"
 head -n 1 "$log"

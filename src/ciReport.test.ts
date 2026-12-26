@@ -438,4 +438,5 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
   expect(await runCli(["extra"])).toBe(1);
   expect(await runCli(["--import", "x.json", "--since", "2026-12-01"])).toBe(1);
   expect(await runCli(["--import", path.join(tempDir("ci-report-"), "missing.json")])).toBe(1);
+  expect(await runCli(["--r2-env-file", path.join(tempDir("ci-report-"), "r2.env")])).toBe(1);
 });

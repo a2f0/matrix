@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { includingWorkspace } from "../../../skills/merged-commits/scripts/github";
 import { git } from "../../../src/git";
 import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
+import { claudeConfigDirs } from "../../../src/personalSkills";
 import { reviewLedgerDir } from "../../../src/reviewSync";
 import { EFFORTS, KNOWN_FAILURE_REASONS, REVIEWERS, VERDICTS } from "./schema";
 
@@ -27,11 +28,11 @@ const LIVE_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 const USAGE = `Usage: bun run reviews:backfill [--source DIR]... [--ledger DIR] [--dry-run]
        scripts/reports/reviewsBackfill.ts [same options]
 
-Scan local Claude transcript JSONL files (default: ~/.claude/projects and
-~/.claude2/projects, recursively including subagents/) for historical
-agent-tool review-receipt records and write immutable source="backfill"
-v1 events into the local review ledger without overwriting existing files
-or duplicating runs already recorded live.
+Scan local Claude transcript JSONL files (default: projects/ under
+CLAUDE_CONFIG_DIR, ~/.claude, and ~/.claude2, recursively including
+subagents/) for historical agent-tool review-receipt records and write
+immutable source="backfill" v1 events into the local review ledger without
+overwriting existing files or duplicating runs already recorded live.
 `;
 
 interface BackfillSummary {
@@ -115,9 +116,10 @@ interface TranscriptScanState {
   unlinked: number;
 }
 
-function defaultSources(home: string = homedir()): string[] {
+function defaultSources(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const resolved = new Set<string>();
-  for (const dir of [path.join(home, ".claude", "projects"), path.join(home, ".claude2", "projects")]) {
+  for (const configDir of claudeConfigDirs(home, env)) {
+    const dir = path.join(configDir, "projects");
     if (!existsSync(dir)) continue;
     try {
       const real = realpathSync(dir);

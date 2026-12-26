@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { backfillReviews, extractTargetDir, matchRepoFromPath, parseTranscriptFile } from "../scripts/reports/reviews/backfill";
 import { SPAWNS, tempDir } from "./testFixtures";
@@ -617,6 +617,15 @@ describe("reviews backfill", () => {
       const fileErr = spawnSync(process.execPath, [SCRIPT, "--source", notDir], { encoding: "utf8" });
       expect(fileErr.status).toBe(1);
       expect(fileErr.stderr).toContain("Source path is not a directory");
+
+      const customClaude = path.join(root, "custom-claude");
+      mkdirSync(path.join(customClaude, "projects"), { recursive: true });
+      const fromEnv = spawnSync(process.execPath, [SCRIPT, "--dry-run"], {
+        env: { ...process.env, HOME: path.join(root, "empty-home"), CLAUDE_CONFIG_DIR: customClaude, AGENT_TOOL_REVIEWS_DIR: ledgerDir },
+        encoding: "utf8",
+      });
+      expect(fromEnv.status).toBe(0);
+      expect(JSON.parse(fromEnv.stdout).sources).toEqual([realpathSync(path.join(customClaude, "projects"))]);
     },
     SPAWNS,
   );
