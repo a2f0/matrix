@@ -195,21 +195,23 @@ A sweep applies one requested change to many checkouts. Coordinate it from a
 session started in this directory; checkouts outside a session's working
 directories can make delegated agents stop for permission prompts.
 
-1. Run `bun run sync`, then `bun run status`. Change only `ready` checkouts;
-   report the rest rather than resetting, stashing, or discarding them. Ship an
-   untracked `.DS_Store`'s ignore rule instead of deleting it. A clean checkout
-   on a renamed former default branch with a gone upstream may switch to the
-   current default with user approval (keep the old branch; move aside rather
-   than delete untracked files). Reinstall here first if `staleInstalls` lists
-   `workspace`, and tell stale checkouts' delegates to reinstall before running
-   scripts. Open the ledger with
+1. Run `bun run sync`, then `bun run status`. Without named targets, a sweep
+   covers every managed checkout where the change applies. Change only `ready`
+   checkouts; report the rest rather than resetting, stashing, or discarding
+   them. Ship an untracked `.DS_Store`'s ignore rule instead of deleting it. A
+   clean checkout on a renamed former default branch with a gone upstream may
+   switch to the current default with user approval (keep the old branch; move
+   aside rather than delete untracked files). Reinstall here first if
+   `staleInstalls` lists `workspace`, and tell stale checkouts' delegates to
+   reinstall before running scripts. Open the ledger with
    `bun run sweep start <branch> --topic <text> [repo...]`.
 2. Each checkout is its own repository; this file stops at its boundary. Read
    its `AGENTS.md`, README, and linked docs before editing, and run Git, `gh`,
    package, and test commands inside it.
 3. Inspect before editing and inventory every form of the target (including
    shell variables and repository-owned skills). Start from `bun run audit`
-   failures when applicable, and leave checkouts untouched when unchanged.
+   failures when applicable. When the change does not apply or is already true,
+   record `unchanged` and leave the checkout untouched.
    Dependency sweeps follow `update-dependencies` (or the
    [plan helper](docs/dependency-upgrades.md#plan-helper-for-checkouts-without-agent-tool)
    without agent-tool) and keep constraints vs. run evidence per
@@ -217,15 +219,17 @@ directories can make delegated agents stop for permission prompts.
 4. Use one `<type>/<topic>` Conventional Commits branch across the sweep,
    created with `agent-tool branch create <branch> --base <default-branch> --remote origin`
    and pushed with `agent-tool branch push <reviewed-head> --remote origin`
-   using the checkout's pinned CLI and hooks. Put pinned tools from
-   `~/.local/share/mise/installs` first on `PATH` after any `cd`
-   ([why](docs/sweeps.md#delegate-briefs)); never run `mise trust`. Commit only
-   the sweep's change.
+   using the checkout's pinned CLI. Run its documented setup before committing
+   so its hooks run. Put pinned tools from `~/.local/share/mise/installs` first
+   on `PATH` after any `cd` ([why](docs/sweeps.md#delegate-briefs)); never run
+   `mise trust`. Commit only the sweep's change.
 5. Ship each checkout independently with `ship-pr` using its pinned agent-tool
    (or `node_modules/.bin/agent-tool --repo checkouts/<name>` when absent).
    Order producer → consumer releases: merge the producer, confirm its publish
-   run and registry tarball, then start consumers against the exact version.
-   Wait for CI with `agent-tool pr checks --wait --head <reviewed-head>`.
+   run and registry tarball, then start consumers against the exact version (if
+   the producer's publish fails after merge, pin the first release that
+   publishes once its tarball confirms the change). Wait for CI with
+   `agent-tool pr checks --wait --head <reviewed-head>`.
 6. Dependency updates ship through merge and normal merge-triggered publish or
    deploy unless a narrower scope is requested; other sweeps stop at open PRs
    unless merging is authorized. Poll npm for propagation after publish; never
@@ -240,7 +244,7 @@ directories can make delegated agents stop for permission prompts.
    [docs/sweeps.md](docs/sweeps.md)) via `bun run sweep record <branch> <repo>`
    (or `bun run --cwd <workspace> sweep record`), finishing with
    `bun run sweep report <branch>`.
-8. After PRs merge, run `reset` (`agent-tool repo cleanup <pr> <shipped-head> --apply`,
+8. After PRs merge, use the `reset` skill (`agent-tool repo cleanup <pr> <shipped-head> --apply`,
    honoring stronger cleanup where present), prune ephemeral worktrees/clones
    while keeping standing checkouts
    ([ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)), reinstall

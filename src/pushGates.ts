@@ -202,9 +202,14 @@ const SHELL_CONTROL = /(?:^|;)\s*(?:if|then|else|elif|fi|while|until|do|done|cas
 /** A pipe from a command that only prints, such as `printf "%s" "$NEEDS" | tool`: the pipeline's status is the last command's, which this keeps. */
 const EMITTER_PIPE = /(^|[;\n])([ \t]*)(?:echo|printf|cat)\b[^;|\n]*\|(?!\|)/g;
 
+/** GitHub Actions workflow-file env variables that steps append stdout to. */
+const GITHUB_WORKFLOW_FILE = "GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)";
+
 /** Appending stdout to a GitHub Actions workflow file (`>> "$GITHUB_OUTPUT"`, etc.) leaves the command's exit status unchanged. */
-const GITHUB_FILE_APPEND =
-  /(?:(?<=^|\s)1?|(?<![0-9<>|&]))>>\s*(?:"\$(?:GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)|\{GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)\})"|\$(?:GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)|\{GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)\}))(?=$|[\s;])/g;
+const GITHUB_FILE_APPEND = new RegExp(
+  String.raw`(?:(?<=^|\s)1?|(?<![0-9<>|&]))>>\s*("?)\$(?:${GITHUB_WORKFLOW_FILE}|\{${GITHUB_WORKFLOW_FILE}\})\1(?=$|[\s;])`,
+  "g",
+);
 
 /**
  * Whether a script is plain commands, separated by newlines, `;`, or `&&`, so
