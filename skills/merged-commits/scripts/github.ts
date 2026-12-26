@@ -1,4 +1,5 @@
-import { runGh } from "../../../src/gh";
+import { FLEET_CONCURRENCY, type MaybePromise, mapConcurrent } from "../../../src/async";
+import { runGh, runGhAsync } from "../../../src/gh";
 import { loadManifest } from "../../../src/manifest";
 import type { Day, Window } from "./day";
 
@@ -20,17 +21,17 @@ interface Connection<T> {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
 }
 export type Commits = Connection<{ commit: Commit }> & { totalCount: number };
-export type Graphql = (query: string) => Record<string, unknown>;
+export type Graphql = (query: string) => MaybePromise<Record<string, unknown>>;
 /** Every commit reachable from `head` but not from its merge base with `base`. */
-export type Compare = (repo: string, base: string, head: string) => Commit[];
+export type Compare = (repo: string, base: string, head: string) => MaybePromise<Commit[]>;
 type CommitFields = Record<string, { commits: Commits } | null>;
 export interface DayCount {
   pullRequests: number;
   commits: number;
 }
 
-const graphql: Graphql = query => {
-  const response = JSON.parse(runGh(["api", "graphql", "-f", `query=${query}`])) as { data?: Record<string, unknown>; errors?: unknown[] };
+const graphql: Graphql = async query => {
+  const response = JSON.parse(await runGhAsync(["api", "graphql", "-f", `query=${query}`])) as { data?: Record<string, unknown>; errors?: unknown[] };
   if (response.errors?.length) throw new Error(`GitHub GraphQL: ${JSON.stringify(response.errors)}`);
   if (!response.data) throw new Error("GitHub returned no GraphQL data.");
   return response.data;
@@ -39,7 +40,7 @@ const graphql: Graphql = query => {
 /** GitHub lists at most this many commits for a pull request, in GraphQL and REST alike. */
 const PULL_REQUEST_COMMIT_LIMIT = 250;
 
-const compare: Compare = (repo, base, head) => {
+const compare: Compare = async (repo, base, head) => {
   const commits: Commit[] = [];
   // Unlike a pull request's own list, a comparison pages past 250 commits. Its
   // response also carries every file's diff, so keep only the commit fields.
@@ -48,7 +49,7 @@ const compare: Compare = (repo, base, head) => {
   for (let page = 1; ; page++) {
     const url = `repos/${repo}/compare/${base}...${head}?per_page=100&page=${page}`;
     const fields = "{total_commits, commits: [.commits[] | {sha, parents: (.parents | length)}]}";
-    const response = JSON.parse(runGh(["api", url, "--jq", fields])) as {
+    const response = JSON.parse(await runGhAsync(["api", url, "--jq", fields])) as {
       total_commits: number;
       commits: { sha: string; parents: number }[];
     };
@@ -68,10 +69,10 @@ function nextCursor<T>(connection: Connection<T>) {
   return connection.pageInfo.endCursor;
 }
 
-function scanPullRequests(repo: string, window: Window, cutoff: string, selected: Map<number, PullRequest>, request: Graphql) {
+async function scanPullRequests(repo: string, window: Window, cutoff: string, selected: Map<number, PullRequest>, request: Graphql) {
   let cursor: string | null = null;
   do {
-    const data = request(
+    const data = await request(
       repositoryQuery(
         repo,
         `pullRequests(states: MERGED, orderBy: {field: UPDATED_AT, direction: DESC}, first: 100, after: ${JSON.stringify(cursor)}) {
@@ -90,12 +91,12 @@ function scanPullRequests(repo: string, window: Window, cutoff: string, selected
   } while (cursor);
 }
 
-function mergedPullRequests(repo: string, window: Window, request: Graphql) {
+async function mergedPullRequests(repo: string, window: Window, request: Graphql) {
   const selected = new Map<number, PullRequest>();
-  scanPullRequests(repo, window, window.updatedSince, selected, request);
+  await scanPullRequests(repo, window, window.updatedSince, selected, request);
   // A comment or label change can move an unread PR ahead of our cursor.
   // Recover PRs updated since the report began, deduplicating by PR number.
-  scanPullRequests(repo, window, window.asOf, selected, request);
+  await scanPullRequests(repo, window, window.asOf, selected, request);
   return [...selected.values()].sort((a, b) => a.number - b.number);
 }
 
@@ -113,32 +114,32 @@ function prCommits(data: Record<string, unknown>, pr: PullRequest) {
 }
 
 /** Every original commit of each PR, by PR number. */
-function pullRequestCommits(repo: string, prs: PullRequest[], request: Graphql, compareRefs: Compare) {
+async function pullRequestCommits(repo: string, prs: PullRequest[], request: Graphql, compareRefs: Compare) {
   const commits = new Map<number, Commit[]>();
   // Bound GraphQL query size, independently of the number of PRs selected.
   for (let offset = 0; offset < prs.length; offset += 20) {
     const batch = prs.slice(offset, offset + 20);
-    const data = request(repositoryQuery(repo, batch.map(pr => commitField(pr.number)).join("\n")));
-    for (const pr of batch) commits.set(pr.number, readCommits(repo, pr, prCommits(data, pr), request, compareRefs));
+    const data = await request(repositoryQuery(repo, batch.map(pr => commitField(pr.number)).join("\n")));
+    for (const pr of batch) commits.set(pr.number, await readCommits(repo, pr, prCommits(data, pr), request, compareRefs));
   }
   return commits;
 }
 
-function listedCommits(repo: string, pr: PullRequest, connection: Commits, request: Graphql) {
+async function listedCommits(repo: string, pr: PullRequest, connection: Commits, request: Graphql) {
   const commits = new Map<string, Commit>();
   while (true) {
     if (connection.totalCount !== pr.commits.totalCount) throw new Error(`${pr.url}: commit count changed during the report; run again.`);
     for (const { commit } of connection.nodes) commits.set(commit.oid, commit);
     const cursor = nextCursor(connection);
     if (!cursor) return commits;
-    connection = prCommits(request(repositoryQuery(repo, commitField(pr.number, cursor))), pr);
+    connection = prCommits(await request(repositoryQuery(repo, commitField(pr.number, cursor))), pr);
   }
 }
 
-function readCommits(repo: string, pr: PullRequest, connection: Commits, request: Graphql, compareRefs: Compare) {
-  let commits = listedCommits(repo, pr, connection, request);
+async function readCommits(repo: string, pr: PullRequest, connection: Commits, request: Graphql, compareRefs: Compare) {
+  let commits = await listedCommits(repo, pr, connection, request);
   if (commits.size < pr.commits.totalCount && pr.commits.totalCount > PULL_REQUEST_COMMIT_LIMIT) {
-    commits = new Map(compareRefs(repo, pr.baseRefOid, pr.headRefOid).map(commit => [commit.oid, commit]));
+    commits = new Map((await compareRefs(repo, pr.baseRefOid, pr.headRefOid)).map(commit => [commit.oid, commit]));
   }
   if (commits.size !== pr.commits.totalCount) {
     throw new Error(`${pr.url}: incomplete commit list (${commits.size} of ${pr.commits.totalCount}); cannot compute a complete count.`);
@@ -146,9 +147,9 @@ function readCommits(repo: string, pr: PullRequest, connection: Commits, request
   return [...commits.values()];
 }
 
-export function countRepository(repo: string, day: Day, request: Graphql = graphql, compareRefs: Compare = compare) {
-  const prs = mergedPullRequests(repo, day, request);
-  const commits = [...pullRequestCommits(repo, prs, request, compareRefs).values()].flat();
+export async function countRepository(repo: string, day: Day, request: Graphql = graphql, compareRefs: Compare = compare) {
+  const prs = await mergedPullRequests(repo, day, request);
+  const commits = [...(await pullRequestCommits(repo, prs, request, compareRefs)).values()].flat();
   const unique = new Map(commits.map(commit => [commit.oid, commit]));
   const occurrences = commits.length;
   return {
@@ -168,9 +169,9 @@ export function countRepository(repo: string, day: Day, request: Graphql = graph
  * Merged PRs and distinct original commits for each local date in `window`
  * that has any. Like countRepository, a commit counts once per day it merged.
  */
-export function countDays(repo: string, window: Window, request: Graphql = graphql, compareRefs: Compare = compare): Map<string, DayCount> {
-  const prs = mergedPullRequests(repo, window, request);
-  const commits = pullRequestCommits(repo, prs, request, compareRefs);
+export async function countDays(repo: string, window: Window, request: Graphql = graphql, compareRefs: Compare = compare): Promise<Map<string, DayCount>> {
+  const prs = await mergedPullRequests(repo, window, request);
+  const commits = await pullRequestCommits(repo, prs, request, compareRefs);
   const days = new Map<string, { pullRequests: number; oids: Set<string> }>();
   for (const pr of prs) {
     const date = window.dateOf(pr.mergedAt)!;
@@ -194,7 +195,7 @@ export function matrixScope(root: string): { repos: string[]; workspace: string 
   return { repos, workspace };
 }
 
-export function summarize(repositories: ReturnType<typeof countRepository>[]) {
+export function summarize(repositories: Awaited<ReturnType<typeof countRepository>>[]) {
   return repositories.reduce(
     (total, repo) => ({
       repositories: total.repositories + 1,
@@ -219,10 +220,10 @@ export function summarize(repositories: ReturnType<typeof countRepository>[]) {
   );
 }
 
-export function buildReport(repos: string[], workspace: string, day: Day, request: Graphql = graphql, compareRefs: Compare = compare) {
-  const managed = repos.map(repo => countRepository(repo, day, request, compareRefs));
-  const extra = includingWorkspace(repos, workspace).slice(repos.length);
-  const repositories = [...managed, ...extra.map(repo => countRepository(repo, day, request, compareRefs))];
+export async function buildReport(repos: string[], workspace: string, day: Day, request: Graphql = graphql, compareRefs: Compare = compare) {
+  const all = includingWorkspace(repos, workspace);
+  const repositories = await mapConcurrent(all, FLEET_CONCURRENCY, repo => countRepository(repo, day, request, compareRefs));
+  const managed = repositories.slice(0, repos.length);
   return {
     date: day.date,
     timeZone: day.timeZone,

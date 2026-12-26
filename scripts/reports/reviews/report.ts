@@ -1,6 +1,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/scripts/github";
+import { FLEET_CONCURRENCY, mapConcurrent } from "../../../src/async";
 import { git } from "../../../src/git";
 import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
 import { reviewLedgerDir } from "../../../src/reviewSync";
@@ -94,19 +95,23 @@ function earliestEventByRepo(runs: readonly PairedReviewRun[], carried: readonly
   return out;
 }
 
-function collectVerifiedPublicPrs(
+async function collectVerifiedPublicPrs(
   runs: readonly PairedReviewRun[],
   carried: readonly RawCarriedEvent[],
   allowedRepos: readonly string[],
   fetchRepoPrs: FetchRepoPrs,
   skipGithub: boolean,
-): { publicRepos: string[]; prs: GitHubPrRecord[] } {
+): Promise<{ publicRepos: string[]; prs: GitHubPrRecord[] }> {
   if (skipGithub) return { publicRepos: [...allowedRepos], prs: [] };
   const sinceByRepo = earliestEventByRepo(runs, carried, allowedRepos);
+  const targets = [...sinceByRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const fetchedList = await mapConcurrent(targets, FLEET_CONCURRENCY, async ([repo, sinceIso]) => ({
+    repo,
+    fetched: await fetchRepoPrs(repo, sinceIso),
+  }));
   const publicRepos: string[] = [];
   const prs: GitHubPrRecord[] = [];
-  for (const [repo, sinceIso] of [...sinceByRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const fetched = fetchRepoPrs(repo, sinceIso);
+  for (const { repo, fetched } of fetchedList) {
     // Fail closed: exclude any repository GitHub does not confirm as public.
     if (fetched.isPrivate) continue;
     publicRepos.push(repo);
@@ -152,7 +157,7 @@ export async function generateReviewsReport(options: GenerateReportOptions): Pro
   if (loaded.eventFilesRead === 0) {
     throw new Error("Refusing to overwrite summary.json: no review ledger events were found.");
   }
-  const { publicRepos, prs } = collectVerifiedPublicPrs(
+  const { publicRepos, prs } = await collectVerifiedPublicPrs(
     loaded.runs,
     loaded.carried,
     options.allowedRepos,

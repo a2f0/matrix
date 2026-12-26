@@ -2,10 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/scripts/github";
-import { runGh } from "../../../src/gh";
+import { FLEET_CONCURRENCY, mapConcurrent } from "../../../src/async";
+import { runGhAsync } from "../../../src/gh";
 import { plural } from "../../../src/text";
 import { profileCheckout } from "../contributions/update";
-import { writeFileAtomic } from "../shared/publish";
+import { runReportCli, writeFileAtomic } from "../shared/publish";
 import { type DayTraffic, fillWindow, parseTraffic, parseViews, recordTraffic, serializeTraffic, TRAFFIC_FILE } from "./history";
 
 const USAGE = `Usage: bun run traffic [--profile DIR]
@@ -26,15 +27,15 @@ Requires an authenticated gh CLI. Prints JSON; progress goes to stderr.
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 
-function fetchViews(repo: string): Map<string, DayTraffic> {
-  return fillWindow(parseViews(repo, JSON.parse(runGh(["api", `repos/${repo}/traffic/views?per=day`]))));
+async function fetchViews(repo: string): Promise<Map<string, DayTraffic>> {
+  return fillWindow(parseViews(repo, JSON.parse(await runGhAsync(["api", `repos/${repo}/traffic/views?per=day`]))));
 }
 
-function main(args: string[]) {
+async function main(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { profile: { type: "string" }, help: { type: "boolean", short: "h" } } });
   if (values.help) {
     console.log(USAGE);
-    return;
+    return 0;
   }
   const { repos, workspace } = matrixScope(ROOT);
   const profile = values.profile ? path.resolve(values.profile) : profileCheckout(ROOT, repos, workspace);
@@ -42,9 +43,10 @@ function main(args: string[]) {
   const stored = existsSync(file) ? parseTraffic(readFileSync(file, "utf8"), file) : null;
   if (stored && Date.parse(stored.asOf) > Date.now())
     throw new Error(`${TRAFFIC_FILE} was fetched at ${stored.asOf}, after now (${new Date().toISOString()}); check this machine's clock.`);
+  const scope = includingWorkspace(repos, workspace);
+  const results = await mapConcurrent(scope, FLEET_CONCURRENCY, async repo => ({ repo, days: await fetchViews(repo) }));
   const fetched = new Map<string, Map<string, DayTraffic>>();
-  for (const repo of includingWorkspace(repos, workspace)) {
-    const days = fetchViews(repo);
+  for (const { repo, days } of results) {
     const uniques = [...days.values()].reduce((total, day) => total + day.uniques, 0);
     console.error(`${repo}: ${plural(uniques, "daily unique visitor")} over ${plural(days.size, "day")}`);
     fetched.set(repo, days);
@@ -60,15 +62,10 @@ function main(args: string[]) {
   console.log(
     JSON.stringify({ profile, asOf, repositories: fetched.size, fetched: { first: dates[0], last: dates.at(-1), days: dates.length, ...totals } }, null, 2),
   );
+  return 0;
 }
 
 /** Update the profile's traffic history for `args`, returning the exit status. */
-export function run(args: string[]): number {
-  try {
-    main(args);
-    return 0;
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    return 1;
-  }
+export function run(args: string[]): Promise<number> {
+  return runReportCli(() => main(args));
 }

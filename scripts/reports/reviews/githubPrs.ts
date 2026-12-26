@@ -1,4 +1,5 @@
-import { runGh } from "../../../src/gh";
+import type { MaybePromise } from "../../../src/async";
+import { runGhAsync } from "../../../src/gh";
 import type { PairedReviewRun, RawCarriedEvent } from "./ledger";
 import type { PrState } from "./schema";
 
@@ -55,8 +56,8 @@ interface GraphqlPrPage {
   readonly nodes: GraphqlPrNode[];
 }
 
-export type GraphqlRunner = (query: string) => Record<string, unknown>;
-export type FetchRepoPrs = (repo: string, sinceIso: string) => RepoPrFetchResult;
+export type GraphqlRunner = (query: string) => MaybePromise<Record<string, unknown>>;
+export type FetchRepoPrs = (repo: string, sinceIso: string) => MaybePromise<RepoPrFetchResult>;
 
 const PRE_OPEN_WINDOW_MS = 14 * 24 * 3_600_000;
 const POST_CLOSE_SLACK_MS = 3_600_000;
@@ -65,8 +66,8 @@ function prKey(repo: string, number: number): string {
   return `${repo}#${number}`;
 }
 
-function defaultGraphql(query: string): Record<string, unknown> {
-  const raw = JSON.parse(runGh(["api", "graphql", "-f", `query=${query}`])) as {
+async function defaultGraphql(query: string): Promise<Record<string, unknown>> {
+  const raw = JSON.parse(await runGhAsync(["api", "graphql", "-f", `query=${query}`])) as {
     data?: Record<string, unknown>;
     errors?: unknown[];
   };
@@ -75,7 +76,7 @@ function defaultGraphql(query: string): Record<string, unknown> {
   return raw.data;
 }
 
-function queryPrPage(repo: string, cursor: string | null, runGraphql: GraphqlRunner): { isPrivate: boolean; page: GraphqlPrPage } {
+async function queryPrPage(repo: string, cursor: string | null, runGraphql: GraphqlRunner): Promise<{ isPrivate: boolean; page: GraphqlPrPage }> {
   const [owner, name] = repo.split("/");
   const query = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
     isPrivate
@@ -87,13 +88,13 @@ function queryPrPage(repo: string, cursor: string | null, runGraphql: GraphqlRun
       }
     }
   } }`;
-  const data = runGraphql(query) as { repository?: { isPrivate?: boolean; pullRequests?: GraphqlPrPage } | null };
+  const data = (await runGraphql(query)) as { repository?: { isPrivate?: boolean; pullRequests?: GraphqlPrPage } | null };
   const repository = data.repository;
   if (!repository?.pullRequests) throw new Error(`GitHub repository '${repo}' pullRequests unavailable.`);
   return { isPrivate: repository.isPrivate !== false, page: repository.pullRequests };
 }
 
-function fetchRemainingCommits(repo: string, prNumber: number, firstCursor: string, runGraphql: GraphqlRunner): string[] {
+async function fetchRemainingCommits(repo: string, prNumber: number, firstCursor: string, runGraphql: GraphqlRunner): Promise<string[]> {
   const [owner, name] = repo.split("/");
   const oids: string[] = [];
   let cursor: string | null = firstCursor;
@@ -106,7 +107,7 @@ function fetchRemainingCommits(repo: string, prNumber: number, firstCursor: stri
         }
       }
     } }`;
-    const data = runGraphql(query) as { repository?: { pullRequest?: { commits?: GraphqlCommitsConnection } } };
+    const data = (await runGraphql(query)) as { repository?: { pullRequest?: { commits?: GraphqlCommitsConnection } } };
     const conn = data.repository?.pullRequest?.commits;
     if (!conn) throw new Error(`GitHub returned incomplete commits connection for ${repo}#${prNumber}.`);
     for (const entry of conn.nodes) oids.push(entry.commit.oid.toLowerCase());
@@ -115,10 +116,10 @@ function fetchRemainingCommits(repo: string, prNumber: number, firstCursor: stri
   return oids;
 }
 
-function toPrRecord(repo: string, node: GraphqlPrNode, runGraphql: GraphqlRunner): GitHubPrRecord {
+async function toPrRecord(repo: string, node: GraphqlPrNode, runGraphql: GraphqlRunner): Promise<GitHubPrRecord> {
   const commitOids = node.commits.nodes.map(entry => entry.commit.oid.toLowerCase());
   if (node.commits.pageInfo.hasNextPage && node.commits.pageInfo.endCursor) {
-    commitOids.push(...fetchRemainingCommits(repo, node.number, node.commits.pageInfo.endCursor, runGraphql));
+    commitOids.push(...(await fetchRemainingCommits(repo, node.number, node.commits.pageInfo.endCursor, runGraphql)));
   }
   const head = node.headRefOid.toLowerCase();
   if (head && !commitOids.includes(head)) commitOids.push(head);
@@ -137,10 +138,16 @@ function toPrRecord(repo: string, node: GraphqlPrNode, runGraphql: GraphqlRunner
   };
 }
 
-function appendRecentPrs(repo: string, nodes: readonly GraphqlPrNode[], cutoffMs: number, runGraphql: GraphqlRunner, out: GitHubPrRecord[]): boolean {
+async function appendRecentPrs(
+  repo: string,
+  nodes: readonly GraphqlPrNode[],
+  cutoffMs: number,
+  runGraphql: GraphqlRunner,
+  out: GitHubPrRecord[],
+): Promise<boolean> {
   let hitOlder = false;
   for (const node of nodes) {
-    if (Date.parse(node.updatedAt) >= cutoffMs) out.push(toPrRecord(repo, node, runGraphql));
+    if (Date.parse(node.updatedAt) >= cutoffMs) out.push(await toPrRecord(repo, node, runGraphql));
     else hitOlder = true;
   }
   return hitOlder;
@@ -151,14 +158,14 @@ function appendRecentPrs(repo: string, nodes: readonly GraphqlPrNode[], cutoffMs
  * GraphQL (`first: 100` with full pagination) and report `isPrivate` so callers
  * enforce public visibility fail-closed.
  */
-export function fetchRepoPrsViaGh(repo: string, sinceIso: string, runGraphql: GraphqlRunner = defaultGraphql): RepoPrFetchResult {
+export async function fetchRepoPrsViaGh(repo: string, sinceIso: string, runGraphql: GraphqlRunner = defaultGraphql): Promise<RepoPrFetchResult> {
   const cutoffMs = Date.parse(sinceIso);
   const results: GitHubPrRecord[] = [];
   let cursor: string | null = null;
   do {
-    const { isPrivate, page } = queryPrPage(repo, cursor, runGraphql);
+    const { isPrivate, page } = await queryPrPage(repo, cursor, runGraphql);
     if (isPrivate) return { isPrivate: true, prs: [] };
-    if (appendRecentPrs(repo, page.nodes, cutoffMs, runGraphql, results)) break;
+    if (await appendRecentPrs(repo, page.nodes, cutoffMs, runGraphql, results)) break;
     cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
   } while (cursor);
   return { isPrivate: false, prs: results };

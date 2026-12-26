@@ -3,10 +3,11 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { localDate, onDates, selectRange } from "../../../skills/merged-commits/scripts/day";
 import { countDays, type DayCount, includingWorkspace, matrixScope } from "../../../skills/merged-commits/scripts/github";
+import { FLEET_CONCURRENCY, mapConcurrent } from "../../../src/async";
 import { checkoutStatus, notReady } from "../../../src/checkouts";
 import { gitOutput } from "../../../src/git";
 import { checkoutPath, cloneUrl, loadManifest } from "../../../src/manifest";
-import { writeFileAtomic } from "../shared/publish";
+import { runReportCli, writeFileAtomic } from "../shared/publish";
 import { TRAFFIC_FILE } from "../traffic/history";
 import {
   datesToCount,
@@ -142,14 +143,14 @@ function sum(days: Iterable<DayCount>): DayCount {
   return { commits, pullRequests };
 }
 
-function main(args: string[]) {
+async function main(args: string[]): Promise<number> {
   const { values } = parseArgs({
     args,
     options: { since: { type: "string" }, timezone: { type: "string" }, profile: { type: "string" }, help: { type: "boolean", short: "h" } },
   });
   if (values.help) {
     console.log(USAGE);
-    return;
+    return 0;
   }
   const { repos, workspace } = matrixScope(ROOT);
   const profile = values.profile ? path.resolve(values.profile) : profileCheckout(ROOT, repos, workspace);
@@ -167,9 +168,9 @@ function main(args: string[]) {
   // Dates before today that are already final are skipped, not recounted.
   const window = onDates(selectRange(dates[0]!, today, timeZone, now), dates);
   const scope = includingWorkspace(repos, workspace);
+  const fetched = await mapConcurrent(scope, FLEET_CONCURRENCY, async repo => ({ repo, days: await countDays(repo, window) }));
   const counts = new Map<string, RepositoryCounts>();
-  for (const repo of scope) {
-    const days = countDays(repo, window);
+  for (const { repo, days } of fetched) {
     const total = sum(days.values());
     console.error(`${repo}: ${total.pullRequests} merged PRs, ${total.commits} original commits from ${dates[0]} through ${today}`);
     addCounts(counts, repo, days);
@@ -184,15 +185,10 @@ function main(args: string[]) {
       2,
     ),
   );
+  return 0;
 }
 
 /** Update the profile's contributions history for `args`, returning the exit status. */
-export function run(args: string[]): number {
-  try {
-    main(args);
-    return 0;
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    return 1;
-  }
+export function run(args: string[]): Promise<number> {
+  return runReportCli(() => main(args));
 }

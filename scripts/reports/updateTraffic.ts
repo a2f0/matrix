@@ -3,4 +3,4 @@
 // into the profile repository's traffic history, keeping older days, for its web page to chart.
 import { run } from "./traffic/update";
 
-process.exitCode = run(process.argv.slice(2));
+process.exitCode = await run(process.argv.slice(2));
