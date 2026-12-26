@@ -20,7 +20,7 @@ function checkout(name: string): void {
 /** Run the CLI in its own process, as a script would, and return its exit status and JSON output. */
 function matrix(...args: string[]): { status: number | null; output: Record<string, unknown> } {
   const cli = path.join(import.meta.dir, "cli.ts");
-  const script = `import { main } from ${JSON.stringify(cli)}; process.exitCode = main(${JSON.stringify(args)}, ${JSON.stringify(root)});`;
+  const script = `import { main } from ${JSON.stringify(cli)}; process.exitCode = await main(${JSON.stringify(args)}, ${JSON.stringify(root)});`;
   const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
   return { status: result.status, output: JSON.parse(result.stdout) as Record<string, unknown> };
 }
@@ -96,7 +96,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
   return { services, writes, warnings, calls };
 }
 
-test("health reports findings without the network unless asked, and exits zero", () => {
+test("health reports findings without the network unless asked, and exits zero", async () => {
   const offline = fakeServices({
     listOwnerRepos: () => {
       throw new Error("health asked GitHub without --remote");
@@ -105,7 +105,7 @@ test("health reports findings without the network unless asked, and exits zero",
       throw new Error("health asked the registry without --remote");
     },
   });
-  expect(main(["health"], root, undefined, offline.services)).toBe(0);
+  expect(await main(["health"], root, undefined, offline.services)).toBe(0);
   const report = JSON.parse(offline.writes.join("")) as Record<string, unknown>;
   expect(report).toMatchObject({ ok: false, remote: false, checkouts: { total: 2, ready: 1 }, audit: { failures: {}, unaudited: ["a2f0/missing"] } });
   expect(report).not.toHaveProperty("discovery");
@@ -118,7 +118,7 @@ test("health reports findings without the network unless asked, and exits zero",
   ]);
 
   const online = fakeServices({ diskSpace: () => ({ free: 31.5 * GIB, total: 926 * GIB }) });
-  expect(main(["health", "--remote", "--markdown"], root, undefined, online.services)).toBe(0);
+  expect(await main(["health", "--remote", "--markdown"], root, undefined, online.services)).toBe(0);
   const markdown = online.writes.join("");
   expect(online.calls).toEqual({ discover: 1, registry: 1 });
   expect(markdown).toContain("- Disk: 31 GiB free of 926 GiB, under the 50 GiB a sweep needs.");
@@ -140,14 +140,14 @@ test("health reports findings without the network unless asked, and exits zero",
       throw new Error("agent-tool branch prune could not run: spawnSync ETIMEDOUT");
     },
   });
-  expect(main(["health", "--remote", "--markdown"], root, undefined, unreadable.services)).toBe(0);
+  expect(await main(["health", "--remote", "--markdown"], root, undefined, unreadable.services)).toBe(0);
   expect(unreadable.writes.join("")).toContain("- Branches: unread in workspace, a2f0/good.");
 });
 
-test("health suggests linking clones that miss the shared screenshot store, after stale installs", () => {
+test("health suggests linking clones that miss the shared screenshot store, after stale installs", async () => {
   const links = { unlinked: ["tearleads2", "matrix5/checkouts/nc"], blocked: ["app-own"] };
   const { services, writes } = fakeServices({ screenshotLinks: () => links });
-  expect(main(["health"], root, undefined, services)).toBe(0);
+  expect(await main(["health"], root, undefined, services)).toBe(0);
   const report = JSON.parse(writes.join("")) as { screenshots: unknown; suggestions: string[] };
   expect(report.screenshots).toEqual(links);
   expect(report.suggestions.at(-3)).toStartWith("Reinstall dependencies in a2f0/good");
@@ -156,25 +156,25 @@ test("health suggests linking clones that miss the shared screenshot store, afte
     "Decide how to link 1 clone to the shared screenshot store (app-own): `bun run artifacts link --all` says what each needs; see docs/artifacts.md.",
   ]);
   const markdown = fakeServices({ screenshotLinks: () => links });
-  expect(main(["health", "--markdown"], root, undefined, markdown.services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, markdown.services)).toBe(0);
   expect(markdown.writes.join("")).toContain("- Screenshots: tearleads2, matrix5/checkouts/nc not linked to the shared store; app-own waiting on a decision.");
   const linked = fakeServices();
-  expect(main(["health", "--markdown"], root, undefined, linked.services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, linked.services)).toBe(0);
   expect(linked.writes.join("")).toContain("- Screenshots: every clone links the shared store.");
   expect(linked.writes.join("")).not.toContain("shared screenshot store");
   // A report that could not be read leaves health as it was.
   const unread = fakeServices({ screenshotLinks: () => undefined });
-  expect(main(["health", "--markdown"], root, undefined, unread.services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, unread.services)).toBe(0);
   expect(unread.writes.join("")).not.toContain("Screenshots");
 });
 
-test("health suggests removing personal skills that override managed ones, with the machine's other suggestions", () => {
+test("health suggests removing personal skills that override managed ones, with the machine's other suggestions", async () => {
   const personal = ["~/.agents/skills/space-cleanup", "~/.claude2/skills/seo-optimization"];
   const { services, writes } = fakeServices({
     personalSkills: () => personal,
     gitTransport: () => ({ ...SSH_ONLY, ghProtocol: "https", problems: ["gh uses https for github.com"] }),
   });
-  expect(main(["health"], root, undefined, services)).toBe(0);
+  expect(await main(["health"], root, undefined, services)).toBe(0);
   const report = JSON.parse(writes.join("")) as { personalSkills: unknown; suggestions: string[] };
   expect(report.personalSkills).toEqual(personal);
   expect(report.suggestions.slice(0, 2)).toEqual([
@@ -182,32 +182,32 @@ test("health suggests removing personal skills that override managed ones, with 
     "Remove 2 personal skills that override agent-tool's managed copies (~/.agents/skills/space-cleanup, ~/.claude2/skills/seo-optimization); see docs/tooling.md#shared-skills.",
   ]);
   const markdown = fakeServices({ personalSkills: () => personal });
-  expect(main(["health", "--markdown"], root, undefined, markdown.services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, markdown.services)).toBe(0);
   expect(markdown.writes.join("")).toContain("- Personal skills: ~/.agents/skills/space-cleanup, ~/.claude2/skills/seo-optimization override managed skills.");
   const one = fakeServices({ personalSkills: () => ["/elsewhere/skills/space-cleanup"] });
-  expect(main(["health"], root, undefined, one.services)).toBe(0);
+  expect(await main(["health"], root, undefined, one.services)).toBe(0);
   expect((JSON.parse(one.writes.join("")) as { suggestions: string[] }).suggestions[0]).toBe(
     "Remove 1 personal skill that overrides agent-tool's managed copies (/elsewhere/skills/space-cleanup); see docs/tooling.md#shared-skills.",
   );
   const oneMarkdown = fakeServices({ personalSkills: () => ["~/.claude/skills/space-cleanup"] });
-  expect(main(["health", "--markdown"], root, undefined, oneMarkdown.services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, oneMarkdown.services)).toBe(0);
   expect(oneMarkdown.writes.join("")).toContain("- Personal skills: ~/.claude/skills/space-cleanup overrides a managed skill.");
   const none = fakeServices();
-  expect(main(["health", "--markdown"], root, undefined, none.services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, none.services)).toBe(0);
   expect(none.writes.join("")).toContain("- Personal skills: none override a managed skill.");
   expect(none.writes.join("")).not.toContain("Remove ");
   const unread = fakeServices({ personalSkills: () => undefined });
-  expect(main(["health", "--markdown"], root, undefined, unread.services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, unread.services)).toBe(0);
   expect(unread.writes.join("")).not.toContain("Personal skills");
 });
 
-test("sync reports each named checkout and exits 1 when one fails", () => {
+test("sync reports each named checkout and exits 1 when one fails", async () => {
   const { services, writes, warnings } = fakeServices();
   // A fetch that fails at once keeps this test off the network; the checkout stays as it was.
   const ssh = process.env.GIT_SSH_COMMAND;
   process.env.GIT_SSH_COMMAND = "false";
   try {
-    expect(main(["sync", "good"], root, undefined, services)).toBe(1);
+    expect(await main(["sync", "good"], root, undefined, services)).toBe(1);
   } finally {
     if (ssh === undefined) delete process.env.GIT_SSH_COMMAND;
     else process.env.GIT_SSH_COMMAND = ssh;
@@ -234,15 +234,15 @@ test("reads which clones agent-tool's screenshots link --all dry run would link 
   for (const output of ["", "not json", "null", "{}", '[{"name":"x"}]']) expect(parseScreenshotLinks(output)).toBeUndefined();
 });
 
-test("health suggests keeping Git on SSH right after disk and leftover processes", () => {
+test("health suggests keeping Git on SSH right after disk and leftover processes", async () => {
   const { services, writes } = fakeServices({ gitTransport: () => ({ ...SSH_ONLY, ghProtocol: "https", problems: ["gh uses https for github.com"] }) });
-  expect(main(["health"], root, undefined, services)).toBe(0);
+  expect(await main(["health"], root, undefined, services)).toBe(0);
   const report = JSON.parse(writes.join("")) as { git: { ghProtocol: string }; suggestions: string[] };
   expect(report.git.ghProtocol).toBe("https");
   expect(report.suggestions[0]).toBe("Keep Git on SSH: gh uses https for github.com; see docs/health.md#github-over-ssh.");
 });
 
-test("teardown inspects the workspace and each present checkout, and exits 1 while anything remains", () => {
+test("teardown inspects the workspace and each present checkout, and exits 1 while anything remains", async () => {
   const calls: Array<[string, boolean]> = [];
   const { services, writes } = fakeServices({
     teardown: (_root, directory, apply) => {
@@ -260,7 +260,7 @@ test("teardown inspects the workspace and each present checkout, and exits 1 whi
         : { ...CLEAN_TEARDOWN, stopped: apply ? [{ id: "0123abcd", stopped: true }] : [] };
     },
   });
-  expect(main(["teardown"], root, undefined, services)).toBe(1);
+  expect(await main(["teardown"], root, undefined, services)).toBe(1);
   // The missing checkout is skipped; the workspace comes first.
   expect(calls).toEqual([
     [".", false],
@@ -288,7 +288,7 @@ test("teardown inspects the workspace and each present checkout, and exits 1 whi
   });
   calls.length = 0;
   writes.length = 0;
-  expect(main(["teardown", "good", "--apply"], root, undefined, services)).toBe(0);
+  expect(await main(["teardown", "good", "--apply"], root, undefined, services)).toBe(0);
   expect(calls).toEqual([["checkouts/good", true]]);
   expect(JSON.parse(writes.join(""))).toMatchObject({ ok: true, applied: true, repos: [{ repo: "a2f0/good", stopped: ["0123abcd"] }] });
   // One repository failing to inspect is reported, and the rest still run.
@@ -298,7 +298,7 @@ test("teardown inspects the workspace and each present checkout, and exits 1 whi
       return CLEAN_TEARDOWN;
     },
   });
-  expect(main(["teardown"], root, undefined, failing.services)).toBe(1);
+  expect(await main(["teardown"], root, undefined, failing.services)).toBe(1);
   expect(
     JSON.parse(failing.writes.join("")).repos.map((item: { repo: string; ok: boolean; problems: string[] }) => [item.repo, item.ok, item.problems]),
   ).toEqual([
@@ -307,7 +307,7 @@ test("teardown inspects the workspace and each present checkout, and exits 1 whi
   ]);
 });
 
-test("teardown lists the session's background shells without failing or stopping them", () => {
+test("teardown lists the session's background shells without failing or stopping them", async () => {
   const shells = [{ pid: 4242, ageSeconds: 3_900, shell: "zsh", chars: 812 }];
   const applies: boolean[] = [];
   const { services, writes } = fakeServices({
@@ -318,18 +318,18 @@ test("teardown lists the session's background shells without failing or stopping
   });
   for (const args of [["teardown"], ["teardown", "--apply"]]) {
     writes.length = 0;
-    expect(main(args, root, undefined, services)).toBe(0);
+    expect(await main(args, root, undefined, services)).toBe(0);
     expect(JSON.parse(writes.join(""))).toMatchObject({ ok: true, sessionShells: ["pid 4242 zsh, running 1h 5m"], notes: [] });
   }
   // --apply reaches agent-tool, whose teardown never stops session shells.
   expect(applies).toContain(true);
 });
 
-test("health suggests stopping what teardown finds", () => {
+test("health suggests stopping what teardown finds", async () => {
   const { services, writes } = fakeServices({
     teardown: (_root, directory) => (directory === root ? CLEAN_TEARDOWN : { ...CLEAN_TEARDOWN, ok: false, unavailable: ["listening ports (lsof)"] }),
   });
-  expect(main(["health", "--markdown"], root, undefined, services)).toBe(0);
+  expect(await main(["health", "--markdown"], root, undefined, services)).toBe(0);
   const markdown = writes.join("");
   expect(markdown).toContain("- Running: teardown fails in a2f0/good.");
   expect(markdown).toContain(
@@ -337,69 +337,72 @@ test("health suggests stopping what teardown finds", () => {
   );
 });
 
-test("health rejects arguments it does not take", () => {
-  expect(() => main(["health", "dnbm"], root, undefined, fakeServices().services)).toThrow("Usage: matrix health");
-  expect(() => main(["health", "--apply"], root, undefined, fakeServices().services)).toThrow("Unknown health option '--apply'.");
+test("health rejects arguments it does not take", async () => {
+  await expect(main(["health", "dnbm"], root, undefined, fakeServices().services)).rejects.toThrow("Usage: matrix health");
+  await expect(main(["health", "--apply"], root, undefined, fakeServices().services)).rejects.toThrow("Unknown health option '--apply'.");
 });
 
-test("sweep record warns about a new cause, and resolve quiets a recurring one", () => {
+test("sweep record warns about a new cause, and resolve quiets a recurring one", async () => {
   const { services, warnings } = fakeServices();
-  expect(main(["sweep", "start", "chore/one", "good", "missing"], root, undefined, services)).toBe(0);
-  expect(main(["sweep", "record", "chore/one", "good", "--retry", "machine-load:suite timed out"], root, undefined, services)).toBe(0);
+  expect(await main(["sweep", "start", "chore/one", "good", "missing"], root, undefined, services)).toBe(0);
+  expect(await main(["sweep", "record", "chore/one", "good", "--retry", "machine-load:suite timed out"], root, undefined, services)).toBe(0);
   // The first ledger has nothing to compare with.
   expect(warnings).toEqual([]);
-  expect(main(["sweep", "start", "chore/two", "good"], root, undefined, services)).toBe(0);
-  expect(main(["sweep", "record", "chore/two", "good", "--retry", "host-load", "--retry", "machine-load"], root, undefined, services)).toBe(0);
+  expect(await main(["sweep", "start", "chore/two", "good"], root, undefined, services)).toBe(0);
+  expect(await main(["sweep", "record", "chore/two", "good", "--retry", "host-load", "--retry", "machine-load"], root, undefined, services)).toBe(0);
   expect(warnings).toEqual([
     "Note: 'host-load' is a new retry cause; earlier ledgers use machine-load. Reuse one when it names the same cause, so retro can group them.\n",
   ]);
 
-  const retroOf = () => {
+  const retroOf = async () => {
     const run = fakeServices();
-    main(["sweep", "retro"], root, undefined, run.services);
+    await main(["sweep", "retro"], root, undefined, run.services);
     return JSON.parse(run.writes.join("")) as { recurring: Array<{ cause: string }>; resolved: Array<{ cause: string; resolution: { resolution: string } }> };
   };
-  expect(retroOf().recurring.map(group => group.cause)).toEqual(["machine-load"]);
+  expect((await retroOf()).recurring.map(group => group.cause)).toEqual(["machine-load"]);
   expect(
-    main(
+    await main(
       ["sweep", "resolve", "retry", "machine-load", "--resolution", "Run at most two heavy suites at once", "--pr", "https://github.com/a2f0/matrix/pull/41"],
       root,
       undefined,
       services,
     ),
   ).toBe(0);
-  expect(retroOf()).toMatchObject({ recurring: [], resolved: [{ cause: "machine-load", resolution: { resolution: "Run at most two heavy suites at once" } }] });
+  expect(await retroOf()).toMatchObject({
+    recurring: [],
+    resolved: [{ cause: "machine-load", resolution: { resolution: "Run at most two heavy suites at once" } }],
+  });
 
   // A cause that happens again after its resolution recurs again.
-  expect(main(["sweep", "record", "chore/two", "good", "--retry", "machine-load"], root, undefined, services)).toBe(0);
-  expect(retroOf().recurring.map(group => group.cause)).toEqual(["machine-load"]);
+  expect(await main(["sweep", "record", "chore/two", "good", "--retry", "machine-load"], root, undefined, services)).toBe(0);
+  expect((await retroOf()).recurring.map(group => group.cause)).toEqual(["machine-load"]);
 
-  expect(() => main(["sweep", "resolve", "retry", "machine-load"], root, undefined, services)).toThrow("Usage: matrix sweep resolve");
-  expect(() => main(["sweep", "resolve", "rerun", "machine-load", "--resolution", "x"], root, undefined, services)).toThrow("--kind must be one of");
-  expect(() => main(["sweep", "resolve", "retry", "machine-load:detail", "--resolution", "x"], root, undefined, services)).toThrow("without a detail");
+  await expect(main(["sweep", "resolve", "retry", "machine-load"], root, undefined, services)).rejects.toThrow("Usage: matrix sweep resolve");
+  await expect(main(["sweep", "resolve", "rerun", "machine-load", "--resolution", "x"], root, undefined, services)).rejects.toThrow("--kind must be one of");
+  await expect(main(["sweep", "resolve", "retry", "machine-load:detail", "--resolution", "x"], root, undefined, services)).rejects.toThrow("without a detail");
 });
 
-test("status, discover, and deploy-secrets parse options like every other command", () => {
+test("status, discover, and deploy-secrets parse options like every other command", async () => {
   const { services, writes } = fakeServices();
-  expect(() => main(["status", "--apply"], root, undefined, services)).toThrow("Unknown status option '--apply'.");
-  expect(() => main(["sync", "-n"], root, undefined, services)).toThrow("Unknown sync option '-n'.");
-  expect(() => main(["discover", "good"], root, undefined, services)).toThrow("Usage: matrix discover [--apply]");
-  expect(() => main(["deploy-secrets", "--force"], root, undefined, services)).toThrow("Unknown deploy-secrets option '--force'.");
-  expect(main(["status", "good"], root, undefined, services)).toBe(0);
+  await expect(main(["status", "--apply"], root, undefined, services)).rejects.toThrow("Unknown status option '--apply'.");
+  await expect(main(["sync", "-n"], root, undefined, services)).rejects.toThrow("Unknown sync option '-n'.");
+  await expect(main(["discover", "good"], root, undefined, services)).rejects.toThrow("Usage: matrix discover [--apply]");
+  await expect(main(["deploy-secrets", "--force"], root, undefined, services)).rejects.toThrow("Unknown deploy-secrets option '--force'.");
+  expect(await main(["status", "good"], root, undefined, services)).toBe(0);
   expect(JSON.parse(writes.join(""))).toMatchObject({ ready: true, checkouts: [{ repo: "a2f0/good", ready: true }], staleInstalls: ["a2f0/good"] });
   writes.length = 0;
-  expect(main(["discover"], root, undefined, services)).toBe(0);
+  expect(await main(["discover"], root, undefined, services)).toBe(0);
   expect(JSON.parse(writes.join(""))).toEqual({ applied: false, added: ["a2f0/new"], notDiscovered: [] });
 });
 
-test("status and health report when the workspace's own agent-tool install lags its pin", () => {
+test("status and health report when the workspace's own agent-tool install lags its pin", async () => {
   writeFileSync(path.join(root, "package.json"), `${JSON.stringify({ devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL } })}\n`);
   const installed = path.join(root, "node_modules", "@a2f0", "agent-tool");
   mkdirSync(installed, { recursive: true });
   writeFileSync(path.join(installed, "package.json"), `${JSON.stringify({ version: "0.1.0" })}\n`);
 
   const statusRun = fakeServices();
-  expect(main(["status", "good"], root, undefined, statusRun.services)).toBe(0);
+  expect(await main(["status", "good"], root, undefined, statusRun.services)).toBe(0);
   expect(JSON.parse(statusRun.writes.join(""))).toMatchObject({
     ready: true,
     workspace: { agentTool: { pinned: MINIMUM_AGENT_TOOL, installed: "0.1.0", current: false } },
@@ -407,14 +410,14 @@ test("status and health report when the workspace's own agent-tool install lags 
   });
 
   const healthRun = fakeServices();
-  expect(main(["health"], root, undefined, healthRun.services)).toBe(0);
+  expect(await main(["health"], root, undefined, healthRun.services)).toBe(0);
   expect(JSON.parse(healthRun.writes.join(""))).toMatchObject({
     checkouts: { staleInstalls: ["workspace", "a2f0/good"] },
   });
 
   writeFileSync(path.join(installed, "package.json"), `${JSON.stringify({ version: MINIMUM_AGENT_TOOL })}\n`);
   const currentRun = fakeServices();
-  expect(main(["status", "good"], root, undefined, currentRun.services)).toBe(0);
+  expect(await main(["status", "good"], root, undefined, currentRun.services)).toBe(0);
   expect(JSON.parse(currentRun.writes.join(""))).toMatchObject({
     ready: true,
     workspace: { agentTool: { pinned: MINIMUM_AGENT_TOOL, installed: MINIMUM_AGENT_TOOL, current: true } },
@@ -422,27 +425,29 @@ test("status and health report when the workspace's own agent-tool install lags 
   });
 });
 
-test("dispatches help, and rejects unknown commands and sweep actions", () => {
+test("dispatches help, and rejects unknown commands and sweep actions", async () => {
   for (const argv of [[], ["--help"], ["-h"]]) {
     const { services, writes } = fakeServices();
-    expect(main(argv, root, undefined, services)).toBe(0);
+    expect(await main(argv, root, undefined, services)).toBe(0);
     expect(writes.join("")).toStartWith("Usage: matrix <command>");
   }
   const { services } = fakeServices();
   // Names inherited from Object.prototype are not commands either.
   for (const command of ["bogus", "toString", "constructor"]) {
-    expect(() => main([command], root, undefined, services)).toThrow(`Unknown command '${command}'. Run matrix --help.`);
+    await expect(main([command], root, undefined, services)).rejects.toThrow(`Unknown command '${command}'. Run matrix --help.`);
   }
   for (const action of [[], ["bogus"], ["toString"]]) {
-    expect(() => main(["sweep", ...action], root, undefined, services)).toThrow(
+    await expect(main(["sweep", ...action], root, undefined, services)).rejects.toThrow(
       "Usage: matrix sweep <start|record|report|list|retro|resolve>; see matrix --help.",
     );
   }
-  expect(() => main(["sweep", "list", "extra"], root, undefined, services)).toThrow("Usage: matrix sweep list");
-  expect(() => main(["sweep", "retro", "chore/x", "--last", "2"], root, undefined, services)).toThrow("sweep retro takes branches or --last, not both.");
+  await expect(main(["sweep", "list", "extra"], root, undefined, services)).rejects.toThrow("Usage: matrix sweep list");
+  await expect(main(["sweep", "retro", "chore/x", "--last", "2"], root, undefined, services)).rejects.toThrow(
+    "sweep retro takes branches or --last, not both.",
+  );
 });
 
-test("deslop scans the workspace and each present checkout, or the named ones, and forwards its flags and status", () => {
+test("deslop scans the workspace and each present checkout, or the named ones, and forwards its flags and status", async () => {
   const calls: Array<{ directories: string[]; flags: string[] }> = [];
   const { services } = fakeServices({
     deslop: (_root, directories, flags) => {
@@ -450,17 +455,17 @@ test("deslop scans the workspace and each present checkout, or the named ones, a
       return calls.length === 1 ? 0 : 1;
     },
   });
-  expect(main(["deslop"], root, undefined, services)).toBe(0);
-  expect(main(["deslop", "good", "--limit", "0", "--min-score=5", "--include-tests", "--json"], root, undefined, services)).toBe(1);
+  expect(await main(["deslop"], root, undefined, services)).toBe(0);
+  expect(await main(["deslop", "good", "--limit", "0", "--min-score=5", "--include-tests", "--json"], root, undefined, services)).toBe(1);
   expect(calls).toEqual([
     { directories: [root, path.join(root, "checkouts", "good")], flags: [] },
     { directories: [path.join(root, "checkouts", "good")], flags: ["--limit", "0", "--min-score", "5", "--include-tests", "--json"] },
   ]);
-  expect(() => main(["deslop", "missing"], root, undefined, services)).toThrow("None of the named checkouts is present");
-  expect(() => main(["deslop", "--fix"], root, undefined, services)).toThrow("Unknown deslop option '--fix'.");
+  await expect(main(["deslop", "missing"], root, undefined, services)).rejects.toThrow("None of the named checkouts is present");
+  await expect(main(["deslop", "--fix"], root, undefined, services)).rejects.toThrow("Unknown deslop option '--fix'.");
 });
 
-test("state-machines scans the workspace and each present checkout, or the named ones, and forwards its flags and status", () => {
+test("state-machines scans the workspace and each present checkout, or the named ones, and forwards its flags and status", async () => {
   const calls: Array<{ directories: string[]; flags: string[] }> = [];
   const { services } = fakeServices({
     stateMachines: (_root, directories, flags) => {
@@ -468,14 +473,14 @@ test("state-machines scans the workspace and each present checkout, or the named
       return calls.length === 1 ? 0 : 1;
     },
   });
-  expect(main(["state-machines"], root, undefined, services)).toBe(0);
-  expect(main(["state-machines", "good", "--limit", "0", "--min-score=5", "--json"], root, undefined, services)).toBe(1);
+  expect(await main(["state-machines"], root, undefined, services)).toBe(0);
+  expect(await main(["state-machines", "good", "--limit", "0", "--min-score=5", "--json"], root, undefined, services)).toBe(1);
   expect(calls).toEqual([
     { directories: [root, path.join(root, "checkouts", "good")], flags: [] },
     { directories: [path.join(root, "checkouts", "good")], flags: ["--limit", "0", "--min-score", "5", "--json"] },
   ]);
-  expect(() => main(["state-machines", "missing"], root, undefined, services)).toThrow("None of the named checkouts is present");
-  expect(() => main(["state-machines", "--fix"], root, undefined, services)).toThrow("Unknown state-machines option '--fix'.");
+  await expect(main(["state-machines", "missing"], root, undefined, services)).rejects.toThrow("None of the named checkouts is present");
+  await expect(main(["state-machines", "--fix"], root, undefined, services)).rejects.toThrow("Unknown state-machines option '--fix'.");
 });
 
 test("summarizes agent-tool's push-gate and base-health reports", () => {
@@ -568,7 +573,7 @@ test("summarizes agent-tool's push-gate and base-health reports", () => {
   expect(parseBaseHealthReport("a2f0/x", { status: "broken" })).toEqual({ repo: "a2f0/x", status: "unknown", detail: 'base-health reported "broken"' });
 });
 
-test("branches previews or prunes each repository's branches on GitHub, and fails when one cannot be pruned", () => {
+test("branches previews or prunes each repository's branches on GitHub, and fails when one cannot be pruned", async () => {
   const calls: Array<{ directory: string; apply: boolean }> = [];
   const report = (directory: string, apply: boolean) => ({
     repo: directory === root ? "a2f0/matrix" : "a2f0/good",
@@ -587,7 +592,7 @@ test("branches previews or prunes each repository's branches on GitHub, and fail
       return report(directory, apply);
     },
   });
-  expect(main(["branches"], root, undefined, services)).toBe(0);
+  expect(await main(["branches"], root, undefined, services)).toBe(0);
   const preview = JSON.parse(writes.join("")) as { ok: boolean; applied: boolean; repos: Array<Record<string, unknown>> };
   expect(preview).toMatchObject({ ok: true, applied: false });
   expect(preview.repos.map(repo => repo.repo)).toEqual(["a2f0/matrix", "a2f0/good"]);
@@ -603,7 +608,7 @@ test("branches previews or prunes each repository's branches on GitHub, and fail
   ]);
 
   writes.length = 0;
-  expect(main(["branches", "--apply"], root, undefined, services)).toBe(1);
+  expect(await main(["branches", "--apply"], root, undefined, services)).toBe(1);
   const applied = JSON.parse(writes.join("")) as { ok: boolean; repos: Array<Record<string, unknown>> };
   expect(applied.ok).toBe(false);
   expect(applied.repos.map(repo => repo.failed)).toEqual([[], ["feat/done"]]);
@@ -613,15 +618,47 @@ test("branches previews or prunes each repository's branches on GitHub, and fail
       throw new Error("gh: HTTP 502");
     },
   });
-  expect(main(["branches", "good"], root, undefined, unreadable.services)).toBe(1);
+  expect(await main(["branches", "good"], root, undefined, unreadable.services)).toBe(1);
   expect(JSON.parse(unreadable.writes.join(""))).toEqual({ ok: false, applied: false, repos: [{ repo: "a2f0/good", error: "gh: HTTP 502" }] });
-  expect(() => main(["branches", "missing"], root, undefined, services)).toThrow("None of the named checkouts is present");
-  expect(() => main(["branches", "--force"], root, undefined, services)).toThrow("Unknown branches option '--force'.");
+  await expect(main(["branches", "missing"], root, undefined, services)).rejects.toThrow("None of the named checkouts is present");
+  await expect(main(["branches", "--force"], root, undefined, services)).rejects.toThrow("Unknown branches option '--force'.");
   // A report without its preview fields, such as an error object, is a repository that was not read.
   writes.length = 0;
-  expect(main(["branches", "good"], root, undefined, { ...services, branchPrune: () => ({ error: "Could not resolve to a Repository" }) })).toBe(1);
+  expect(await main(["branches", "good"], root, undefined, { ...services, branchPrune: () => ({ error: "Could not resolve to a Repository" }) })).toBe(1);
   expect(JSON.parse(writes.join(""))).toMatchObject({
     ok: false,
     repos: [{ repo: "a2f0/good", error: "branch prune printed no report: Could not resolve to a Repository" }],
   });
+});
+
+test("health --remote runs external inspections concurrently while preserving output order", async () => {
+  checkout("second");
+  writeFileSync(
+    path.join(root, "matrix.json"),
+    `${JSON.stringify({ schemaVersion: 1, protocol: "ssh", discover: { owner: "a2f0", visibility: "public", exclude: [] }, repos: ["a2f0/good", "a2f0/second"] })}\n`,
+  );
+  let active = 0;
+  let peak = 0;
+  const track = async <T>(delayMs: number, value: T): Promise<T> => {
+    active++;
+    peak = Math.max(peak, active);
+    await Bun.sleep(delayMs);
+    active--;
+    return value;
+  };
+  const { services, writes } = fakeServices({
+    listOwnerRepos: () => track(15, ["a2f0/good", "a2f0/second"]),
+    registryReleases: () => track(15, { [MINIMUM_AGENT_TOOL]: "2026-01-01T00:00:00.000Z" }),
+    strictFreshness: () => track(15, []),
+    baseHealth: (_root, repo) => track(repo === "a2f0/good" ? 25 : 5, { repo, status: "green" }),
+    teardown: () => track(15, CLEAN_TEARDOWN),
+    branchPrune: (_root, directory) =>
+      track(15, { repo: `a2f0/${path.basename(directory)}`, defaultBranch: "main", deleteBranchOnMerge: true, prune: [], keep: [] }),
+    screenshotLinks: () => track(15, { unlinked: [], blocked: [] }),
+  });
+  expect(await main(["health", "--remote"], root, undefined, services)).toBe(0);
+  expect(peak).toBeGreaterThan(1);
+  const report = JSON.parse(writes.join("")) as { defaultBranches: { green: string[] }; branches: Array<{ repo: string }> };
+  expect(report.defaultBranches.green).toEqual(["a2f0/good", "a2f0/second"]);
+  expect(report.branches.map(branch => branch.repo)).toEqual([`a2f0/${path.basename(root)}`, "a2f0/good", "a2f0/second"]);
 });

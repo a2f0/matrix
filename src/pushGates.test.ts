@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { filterMatches, strictFreshness, ungatedShippingJobs } from "./pushGates";
+import { filterMatches, strictFreshness, strictFreshnessAsync, ungatedShippingJobs } from "./pushGates";
 
 describe("filterMatches", () => {
   test("reads GitHub branch filters, with the last matching pattern deciding", () => {
@@ -435,5 +435,13 @@ describe("strictFreshness", () => {
         throw new Error("gh api failed (HTTP 403).");
       }),
     ).toThrow("HTTP 403");
+  });
+
+  test("strictFreshnessAsync queries classic protection and rulesets concurrently", async () => {
+    const found = await strictFreshnessAsync("a2f0/x", "main", async args => {
+      if (args[1]!.endsWith("/protection")) throw new Error("gh api failed (gh: Branch not protected (HTTP 404)).");
+      return JSON.stringify([{ type: "required_status_checks", ruleset_id: 99, parameters: { strict_required_status_checks_policy: true } }]);
+    });
+    expect(found).toEqual(["ruleset 99"]);
   });
 });

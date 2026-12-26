@@ -1,4 +1,4 @@
-import { runGh } from "./gh";
+import { runGhAsync } from "./gh";
 import type { Manifest } from "./manifest";
 
 const LIMIT = 1000;
@@ -10,11 +10,15 @@ export function byName(left: string, right: string): number {
   return key(left).localeCompare(key(right));
 }
 
-/** List the owner's non-fork, unarchived repositories with the configured visibility. */
-export function listOwnerRepos(discover: Manifest["discover"]): string[] {
+function ownerRepoArgs(discover: Manifest["discover"]): string[] {
   const args = ["repo", "list", discover.owner, "--source", "--no-archived", "--limit", String(LIMIT), "--json", "nameWithOwner", "--jq", ".[].nameWithOwner"];
   if (discover.visibility !== "all") args.push("--visibility", discover.visibility);
-  const repos = runGh(args).split("\n").filter(Boolean);
+  return args;
+}
+
+/** List the owner's non-fork, unarchived repositories with the configured visibility. */
+export async function listOwnerReposAsync(discover: Manifest["discover"]): Promise<string[]> {
+  const repos = (await runGhAsync(ownerRepoArgs(discover))).split("\n").filter(Boolean);
   if (repos.length >= LIMIT) throw new Error(`gh repo list returned ${LIMIT} repositories; discovery may be truncated.`);
   return repos;
 }

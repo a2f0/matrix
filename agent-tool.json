@@ -20,6 +20,7 @@
       {
         "name": "primitives",
         "include": [
+          "src/async.ts",
           "src/gh.ts",
           "src/git.ts",
           "src/manifest.ts",

@@ -3,6 +3,7 @@
 // inspected with the workspace's own pinned agent-tool (`--repo <checkout>`), which behaves the
 // same whatever a checkout pins.
 
+import { FLEET_CONCURRENCY, type MaybePromise, mapConcurrent } from "./async";
 import { object } from "./packageJson";
 import { errorMessage } from "./text";
 
@@ -85,6 +86,20 @@ function summarize(repo: string, path: string, report: AgentToolTeardown): RepoT
   };
 }
 
+function failedTeardown(repo: string, path: string, error: unknown): RepoTeardown {
+  return { repo, path, ok: false, leftover: [], listeners: [], kept: [], stopped: [], worktrees: [], problems: [errorMessage(error)] };
+}
+
+function buildTeardown(repos: RepoTeardown[], apply: boolean, session: Pick<AgentToolTeardown, "sessionShells" | "notes"> | undefined): Teardown {
+  return {
+    ok: repos.every(item => item.ok),
+    applied: apply,
+    repos,
+    sessionShells: [...(session?.sessionShells ?? [])].sort((a, b) => a.pid - b.pid).map(describeShell),
+    notes: sessionNotes(session),
+  };
+}
+
 /**
  * Tears down each target, in order. A repository whose inspection fails is reported as not ok
  * with the error, and the rest are still inspected.
@@ -104,16 +119,31 @@ export function teardownAll(
       session = report;
       return summary;
     } catch (error) {
-      return { repo, path, ok: false, leftover: [], listeners: [], kept: [], stopped: [], worktrees: [], problems: [errorMessage(error)] };
+      return failedTeardown(repo, path, error);
     }
   });
-  return {
-    ok: repos.every(item => item.ok),
-    applied: apply,
-    repos,
-    sessionShells: [...(session?.sessionShells ?? [])].sort((a, b) => a.pid - b.pid).map(describeShell),
-    notes: sessionNotes(session),
-  };
+  return buildTeardown(repos, apply, session);
+}
+
+/** Concurrent variant of `teardownAll`, preserving target order while picking the latest session snapshot. */
+export async function teardownAllAsync(
+  targets: Array<{ repo: string; path: string }>,
+  inspect: (path: string, apply: boolean) => MaybePromise<AgentToolTeardown>,
+  apply: boolean,
+  concurrency = FLEET_CONCURRENCY,
+): Promise<Teardown> {
+  let session: Pick<AgentToolTeardown, "sessionShells" | "notes"> | undefined;
+  const repos = await mapConcurrent(targets, concurrency, async ({ repo, path }) => {
+    try {
+      const report = await inspect(path, apply);
+      const summary = summarize(repo, path, report);
+      session = report;
+      return summary;
+    } catch (error) {
+      return failedTeardown(repo, path, error);
+    }
+  });
+  return buildTeardown(repos, apply, session);
 }
 
 /** The latest snapshot's notes, or why there is no list: an empty one would read as no shells. */

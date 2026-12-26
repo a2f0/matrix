@@ -1,5 +1,5 @@
 import path from "node:path";
-import { type Gh, runGh } from "./gh";
+import { type Gh, type GhAsync, runGh, runGhAsync } from "./gh";
 import { object } from "./packageJson";
 
 /**
@@ -850,16 +850,18 @@ export function ungatedCalls(
 export type PushGateResult =
   { readonly status: "none"; readonly detail: string } | { readonly status: "conforms" } | { readonly status: "fails"; readonly problems: string[] };
 
-/** Whether classic branch protection requires strict status checks; an unprotected branch has none. */
-function classicStrict(repo: string, branch: string, gh: Gh): boolean {
-  let protection: Record<string, unknown> | undefined;
-  try {
-    protection = object(JSON.parse(gh(["api", `repos/${repo}/branches/${encodeURIComponent(branch)}/protection`])));
-  } catch (error) {
-    // gh exits 1 with "Branch not protected" (HTTP 404) when no classic rule exists.
-    if (!/404|not protected|Not Found/i.test((error as Error).message)) throw error;
+const NOT_PROTECTED = /404|not protected|Not Found/i;
+
+function strictFromResponses(protectionJson: string | undefined, rulesJson: string): string[] {
+  const protection = protectionJson === undefined ? undefined : object(JSON.parse(protectionJson));
+  const found = object(protection?.required_status_checks)?.strict === true ? ["classic branch protection"] : [];
+  const rules = JSON.parse(rulesJson) as unknown;
+  for (const rule of Array.isArray(rules) ? rules : []) {
+    const record = object(rule);
+    if (record?.type !== "required_status_checks") continue;
+    if (object(record.parameters)?.strict_required_status_checks_policy === true) found.push(`ruleset ${String(record.ruleset_id)}`);
   }
-  return object(protection?.required_status_checks)?.strict === true;
+  return [...new Set(found)];
 }
 
 /**
@@ -868,12 +870,26 @@ function classicStrict(repo: string, branch: string, gh: Gh): boolean {
  * ruleset rule with a strict required-status-check policy.
  */
 export function strictFreshness(repo: string, branch: string, gh: Gh = runGh): string[] {
-  const found = classicStrict(repo, branch, gh) ? ["classic branch protection"] : [];
-  const rules = JSON.parse(gh(["api", `repos/${repo}/rules/branches/${encodeURIComponent(branch)}`])) as unknown;
-  for (const rule of Array.isArray(rules) ? rules : []) {
-    const record = object(rule);
-    if (record?.type !== "required_status_checks") continue;
-    if (object(record.parameters)?.strict_required_status_checks_policy === true) found.push(`ruleset ${String(record.ruleset_id)}`);
+  const encoded = encodeURIComponent(branch);
+  let protection: string | undefined;
+  try {
+    protection = gh(["api", `repos/${repo}/branches/${encoded}/protection`]);
+  } catch (error) {
+    // gh exits 1 with "Branch not protected" (HTTP 404) when no classic rule exists.
+    if (!NOT_PROTECTED.test((error as Error).message)) throw error;
   }
-  return [...new Set(found)];
+  return strictFromResponses(protection, gh(["api", `repos/${repo}/rules/branches/${encoded}`]));
+}
+
+/** Async variant of `strictFreshness`, querying classic protection and rulesets concurrently. */
+export async function strictFreshnessAsync(repo: string, branch: string, gh: GhAsync = runGhAsync): Promise<string[]> {
+  const encoded = encodeURIComponent(branch);
+  const [protection, rules] = await Promise.all([
+    gh(["api", `repos/${repo}/branches/${encoded}/protection`]).catch((error: unknown) => {
+      if (NOT_PROTECTED.test((error as Error).message)) return undefined;
+      throw error;
+    }),
+    gh(["api", `repos/${repo}/rules/branches/${encoded}`]),
+  ]);
+  return strictFromResponses(protection, rules);
 }
