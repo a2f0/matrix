@@ -44,13 +44,19 @@ async function main(args: string[]): Promise<number> {
   if (stored && Date.parse(stored.asOf) > Date.now())
     throw new Error(`${TRAFFIC_FILE} was fetched at ${stored.asOf}, after now (${new Date().toISOString()}); check this machine's clock.`);
   const scope = includingWorkspace(repos, workspace);
-  const results = await mapConcurrent(scope, FLEET_CONCURRENCY, async repo => ({ repo, days: await fetchViews(repo) }));
+  const results = await mapConcurrent(scope, FLEET_CONCURRENCY, async repo => {
+    try {
+      const days = await fetchViews(repo);
+      const uniques = [...days.values()].reduce((total, day) => total + day.uniques, 0);
+      console.error(`${repo}: ${plural(uniques, "daily unique visitor")} over ${plural(days.size, "day")}`);
+      return { repo, days };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(message.includes(repo) ? message : `${repo}: ${message}`);
+    }
+  });
   const fetched = new Map<string, Map<string, DayTraffic>>();
-  for (const { repo, days } of results) {
-    const uniques = [...days.values()].reduce((total, day) => total + day.uniques, 0);
-    console.error(`${repo}: ${plural(uniques, "daily unique visitor")} over ${plural(days.size, "day")}`);
-    fetched.set(repo, days);
-  }
+  for (const { repo, days } of results) fetched.set(repo, days);
   // Taken after every fetch, so a run that crosses UTC midnight still covers the newest day GitHub reported.
   const asOf = new Date().toISOString();
   const traffic = recordTraffic(stored, asOf, fetched);

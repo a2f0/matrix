@@ -168,13 +168,18 @@ async function main(args: string[]): Promise<number> {
   // Dates before today that are already final are skipped, not recounted.
   const window = onDates(selectRange(dates[0]!, today, timeZone, now), dates);
   const scope = includingWorkspace(repos, workspace);
-  const fetched = await mapConcurrent(scope, FLEET_CONCURRENCY, async repo => ({ repo, days: await countDays(repo, window) }));
+  const fetched = await mapConcurrent(scope, FLEET_CONCURRENCY, async repo => {
+    try {
+      const days = await countDays(repo, window);
+      const total = sum(days.values());
+      console.error(`${repo}: ${total.pullRequests} merged PRs, ${total.commits} original commits from ${dates[0]} through ${today}`);
+      return { repo, days };
+    } catch (error) {
+      throw new Error(`${repo}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
   const counts = new Map<string, RepositoryCounts>();
-  for (const { repo, days } of fetched) {
-    const total = sum(days.values());
-    console.error(`${repo}: ${total.pullRequests} merged PRs, ${total.commits} original commits from ${dates[0]} through ${today}`);
-    addCounts(counts, repo, days);
-  }
+  for (const { repo, days } of fetched) addCounts(counts, repo, days);
   const history = recordCounts(existing, timeZone, window.asOf, dates, counts);
   writeFileAtomic(file, serializeHistory(history));
   const counted = sum(dates.flatMap(date => Object.values(history.days[date]!)));
