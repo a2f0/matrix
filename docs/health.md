@@ -140,10 +140,11 @@ friction, onboarding for a new repository.
 ## Scheduled runs
 
 Run the report on a schedule so drift and recurring friction surface without
-anyone asking. The scheduled job runs only `bun run sync` and
-`bun run health --remote --markdown` from this workspace, with the pinned Bun
-first on `PATH`, and delivers the Markdown. It changes nothing else: no
-branches, PRs, or issues. In Hermes, a weekly `cronjob` with that instruction
+anyone asking. The scheduled job fast-forwards a clean `main` workspace (and
+refreshes its dependencies when `HEAD` moves), then runs `bun run sync` and
+`bun run health --remote --markdown` with the pinned Bun first on `PATH`, and
+delivers the Markdown. It creates no branches, PRs, or issues. In Hermes, a
+weekly `cronjob` with that instruction
 delivers the report as a message. Claude Code and Codex sessions, or a plain
 cron or launchd entry that mails the output, can run the same two commands.
 

@@ -21,30 +21,21 @@ export PATH="$BASE_PATH"
 
 cd "$workspace" || { echo "matrix space cleanup: $workspace not found"; exit 1; }
 
-cron_acquire_lock "$workspace" "matrix space cleanup" || exit 1
-sync_log="$(mktemp "${TMPDIR:-/tmp}/matrix-space-sync-XXXXXX")"
+sync_log=""
 # shellcheck disable=SC2329
 cleanup() {
-  rm -f -- "$sync_log"
+  [ -n "$sync_log" ] && rm -f -- "$sync_log"
   cron_release_lock
 }
 trap cleanup EXIT
 
-log_dir="$HOME/.hermes/logs/matrix-space-cleanup"
-mkdir -p "$log_dir"
-log="$log_dir/$(date +%Y-%m-%dT%H%M%S).txt"
-
-pull_rc=0
-cron_try_sync_clean_main "$workspace" "$BASE_PATH" "$sync_log" || pull_rc=$?
-sync_warn=""
-if [ "$pull_rc" -eq 3 ]; then
-  sync_warn="WARN: could not fast-forward $workspace; continuing with its current commit."
-elif [ "$pull_rc" -eq 4 ]; then
-  sync_warn="WARN: could not refresh dependencies in $workspace after pulling; continuing with its existing install."
+# Serialize with other shell cron jobs, but never let a full disk (unwritable
+# lock root or metadata write failure) stop disk cleanup itself.
+if ! cron_acquire_lock "$workspace" "matrix space cleanup"; then
+  echo "WARN: proceeding with space cleanup without workspace lock."
 fi
 
 if ! bun_bin="$(cron_bun_bin_for "$workspace" 2>&1)"; then
-  [ -n "$sync_warn" ] && { echo "$sync_warn"; tail -n 10 "$sync_log" 2>/dev/null || true; }
   echo "matrix space cleanup: $bun_bin"
   exit 1
 fi
@@ -55,7 +46,6 @@ help="$(bun run --silent space --help 2>&1 || true)"
 case "$help" in
   *--min-age*) ;;
   *)
-    [ -n "$sync_warn" ] && { echo "$sync_warn"; tail -n 10 "$sync_log" 2>/dev/null || true; }
     echo "matrix space cleanup: agent-tool installed in $workspace lacks 'space --min-age' (needs >= 0.1.99); nothing cleaned."
     exit 1
     ;;
@@ -66,10 +56,26 @@ if [ "$(date +%u)" -eq 7 ]; then
   extra+=(--machine)
 fi
 
+log_dir="$HOME/.hermes/logs/matrix-space-cleanup"
+mkdir -p "$log_dir"
+log="$log_dir/$(date +%Y-%m-%dT%H%M%S).txt"
+
 status=0
 bun run --silent space --siblings --builds --min-age 8h ${extra[@]+"${extra[@]}"} --apply >"$log" 2>&1 || status=$?
 
 cron_prune_logs "$log_dir" 30
+
+# Refresh the clean `main` clone only after freeing disk space so a full disk
+# can neither block cleanup nor damage node_modules before space runs.
+sync_log="$(mktemp "${TMPDIR:-/tmp}/matrix-space-sync-XXXXXX" 2>/dev/null || true)"
+pull_rc=0
+cron_try_sync_clean_main "$workspace" "$BASE_PATH" "$sync_log" || pull_rc=$?
+sync_warn=""
+if [ "$pull_rc" -eq 3 ]; then
+  sync_warn="WARN: could not fast-forward $workspace; next run will retry."
+elif [ "$pull_rc" -eq 4 ]; then
+  sync_warn="WARN: could not refresh dependencies in $workspace after pulling; next run will retry."
+fi
 
 echo "Matrix nightly space cleanup${extra[*]:+ (with --machine)}"
 head -n 1 "$log"
@@ -78,7 +84,7 @@ grep -E '^  FAILED ' "$log" || true
 grep -E '^(Totals|Free):' "$log" || true
 if [ -n "$sync_warn" ]; then
   echo "$sync_warn"
-  tail -n 10 "$sync_log" 2>/dev/null || true
+  [ -n "$sync_log" ] && { tail -n 10 "$sync_log" 2>/dev/null || true; }
 fi
 if [ "$status" -ne 0 ]; then
   echo "agent-tool space exited $status; last lines:"

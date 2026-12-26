@@ -37,7 +37,7 @@ cron_dir_older_than_minutes() {
 }
 
 cron_pid_lstart() {
-  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+  LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
 cron_lock_is_stale() {
@@ -124,6 +124,7 @@ cron_acquire_lock() {
 
   local waited=0
   local pid_grace=0
+  local missing_tries=0
   while true; do
     if mkdir "$CRON_LOCK_DIR" 2>/dev/null; then
       local my_lstart
@@ -143,10 +144,16 @@ cron_acquire_lock() {
     fi
 
     if [ ! -d "$CRON_LOCK_DIR" ]; then
-      # mkdir failed yet no lock directory exists (e.g. ENOSPC or permissions); fail fast instead of spinning.
-      cron_emit_lock_error "$job_name: could not create lock directory $CRON_LOCK_DIR" "$error_log"
-      return 1
+      # Retry briefly in case the holder released between mkdir and this check;
+      # fail fast only after consecutive failures with no directory present (e.g. ENOSPC).
+      missing_tries=$((missing_tries + 1))
+      if [ "$missing_tries" -ge 3 ]; then
+        cron_emit_lock_error "$job_name: could not create lock directory $CRON_LOCK_DIR" "$error_log"
+        return 1
+      fi
+      continue
     fi
+    missing_tries=0
 
     local holder_pid="" holder_job="unknown"
     [ -r "$CRON_LOCK_DIR/pid" ] && holder_pid="$(cat "$CRON_LOCK_DIR/pid" 2>/dev/null || true)"

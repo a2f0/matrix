@@ -64,7 +64,7 @@ function hasApiBody(args: string[]): boolean {
 
 function isReadOnlyApi(args: string[]): boolean {
   if (args[1] === "graphql") {
-    return !args.some(arg => arg === "--input" || arg.startsWith("--input=") || /\bmutation\b/i.test(arg));
+    return !args.some(arg => arg === "--input" || arg.startsWith("--input=") || /(?:^|=)query=@/i.test(arg) || /\bmutation\b/i.test(arg));
   }
   const method = explicitMethod(args);
   if (method !== undefined) return method.toUpperCase() === "GET";

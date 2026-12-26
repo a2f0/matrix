@@ -116,12 +116,12 @@ describe("runGh and runGhAsync", () => {
     "times out hung gh calls instead of waiting forever",
     async () => {
       withStubGh("exec sleep 5", counter => {
-        expect(() => runGh(["repo", "view", "a2f0/demo"], undefined, { timeoutMs: 150, maxAttempts: 1 })).toThrow("timed out");
+        expect(() => runGh(["repo", "view", "a2f0/demo"], undefined, { timeoutMs: 800, maxAttempts: 1 })).toThrow("timed out");
         expect(readFileSync(counter, "utf8").trim()).toBe("1");
       });
 
       await withStubGhAsync("exec sleep 5", async counter => {
-        await expect(runGhAsync(["repo", "view", "a2f0/demo"], undefined, { timeoutMs: 150, maxAttempts: 1 })).rejects.toThrow("timed out");
+        await expect(runGhAsync(["repo", "view", "a2f0/demo"], undefined, { timeoutMs: 800, maxAttempts: 1 })).rejects.toThrow("timed out");
         expect(readFileSync(counter, "utf8").trim()).toBe("1");
       });
     },

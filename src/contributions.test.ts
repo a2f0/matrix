@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { datesToCount, type History, parseHistory, recordCounts, serializeHistory, upgradeHistory } from "../scripts/reports/contributions/history";
 import { profileCheckout, profileNotReady, statusChanges } from "../scripts/reports/contributions/update";
@@ -296,7 +296,7 @@ test("the script backfills a new history, and then recounts only from its last d
   const file = path.join(profile, "contributions/commits.json");
   writeFileSync(file, readFileSync(file, "utf8").replace('"timeZone": "UTC"', '"timeZone": "utc"'));
   expect(run("--timezone", "UTC").status).toBe(0);
-  expect(existsSync(`${file}.tmp`)).toBe(false);
+  expect(readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp"))).toEqual([]);
 
   // A history counted on a later date, from a clock that has since moved back, is left alone.
   const skewed = readFileSync(file, "utf8").replace(/"asOf": "[^"]+"/, '"asOf": "2999-01-01T00:00:00.000Z"');

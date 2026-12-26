@@ -352,7 +352,7 @@ describe("matrix-space-cleanup.sh", () => {
       expect(pullFail.stdout.split("\n").slice(0, 2)).toEqual(["Matrix nightly space cleanup", "Totals: 1 GB"]);
       expect(pullFail.stdout).toContain("WARN: could not fast-forward");
 
-      // Restore origin, advance it, and fail bun install so the install warning appears even if --min-age fails.
+      // Restore origin, advance it, and fail bun install: cleanup runs first and warns about the post-cleanup install failure.
       gitIn(root, "remote", "set-url", "origin", path.join(temporary, "origins", "matrix-a.git"));
       const pusher = path.join(temporary, "space-pusher");
       gitIn(temporary, "clone", "-q", "-b", "main", path.join(temporary, "origins", "matrix-a.git"), pusher);
@@ -363,11 +363,10 @@ describe("matrix-space-cleanup.sh", () => {
       const installFail = run(root, "matrix-space-cleanup.sh", {
         STUB_DOW: "3",
         STUB_FAIL: "install --frozen-lockfile=1",
-        STUB_SPACE_HELP: "usage: space",
       });
-      expect(installFail.status).toBe(1);
+      expect(installFail.status).toBe(0);
+      expect(installFail.stdout.split("\n").slice(0, 2)).toEqual(["Matrix nightly space cleanup", "Totals: 1 GB"]);
       expect(installFail.stdout).toContain("WARN: could not refresh dependencies");
-      expect(installFail.stdout).toContain("lacks 'space --min-age'");
     },
     SPAWNS,
   );
