@@ -21,16 +21,17 @@ describe("buildSweepBriefs", () => {
     gitInit(root);
     const home = tempDir("matrix-home");
 
-    // Simulate real mise install layouts: bin/ (bun), nested subdir (shellcheck), kebab aqua slug (binaryen).
+    // Simulate real mise install layouts: bin/ (bun), nested subdir (shellcheck), kebab aqua slug (binaryen), and an empty/interrupted install dir (emptytool).
     executable(path.join(home, ".local/share/mise/installs/bun/1.5.0/bin/bun"));
     executable(path.join(home, ".local/share/mise/installs/shellcheck/0.12.0/shellcheck-v0.12.0/shellcheck"));
     executable(path.join(home, ".local/share/mise/installs/aqua-web-assembly-binaryen/134.a/bin/wasm-opt"));
+    mkdirSync(path.join(home, ".local/share/mise/installs/emptytool/2.0.0"), { recursive: true });
 
     const checkoutDir = path.join(root, "checkouts", "dnbm");
     mkdirSync(checkoutDir, { recursive: true });
     writeFileSync(
       path.join(checkoutDir, ".mise.toml"),
-      `[tools]\nbun = "1.5.0"\nshellcheck = "0.12.0"\n"aqua:WebAssembly/binaryen" = "134.a"\nmissingtool = "1.0.0"\n`,
+      `[tools]\nbun = "1.5.0"\nshellcheck = "0.12.0"\n"aqua:WebAssembly/binaryen" = "134.a"\nmissingtool = "1.0.0"\nemptytool = "2.0.0"\n`,
     );
     writeFileSync(path.join(checkoutDir, "rust-toolchain.toml"), `[toolchain]\nchannel = "1.101.0"\n`);
     writeFileSync(
@@ -76,7 +77,7 @@ describe("buildSweepBriefs", () => {
     const brief = report.checkouts[0]!;
     expect(brief.reinstallRequired).toBe(true);
     expect(brief.rustToolchain).toBe("1.101.0");
-    expect(brief.missingTools).toEqual(["missingtool@1.0.0"]);
+    expect(brief.missingTools).toEqual(["missingtool@1.0.0", "emptytool@2.0.0"]);
     expect(brief.pathPrefix).toBe(
       'PATH="$HOME/.local/share/mise/installs/bun/1.5.0/bin:$HOME/.local/share/mise/installs/shellcheck/0.12.0/shellcheck-v0.12.0:$HOME/.local/share/mise/installs/aqua-web-assembly-binaryen/134.a/bin:$PATH"',
     );

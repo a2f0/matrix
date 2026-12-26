@@ -106,9 +106,9 @@ function producerHead(directory: string): string | null {
   return result.status === 0 ? result.stdout.trim() || null : null;
 }
 
-function commitsBehind(producerDir: string, pinnedSha: string, producerHead: string): number | null {
-  if (producerHead.startsWith(pinnedSha)) return 0;
-  const result = git(producerDir, ["rev-list", "--count", `${pinnedSha}..${producerHead}`]);
+function commitsBehind(producerDir: string, pinnedSha: string, headSha: string): number | null {
+  if (headSha.startsWith(pinnedSha)) return 0;
+  const result = git(producerDir, ["rev-list", "--count", `${pinnedSha}..${headSha}`]);
   if (result.status !== 0) return null;
   const count = Number(result.stdout.trim());
   return Number.isInteger(count) && count >= 0 ? count : null;

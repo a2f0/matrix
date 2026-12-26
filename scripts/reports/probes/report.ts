@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { checkoutPath } from "../../../src/manifest";
-import { readMiseTools, readRustToolchain, resolveMiseBinDirs } from "../../../src/mise";
+import { readMiseTools, resolveMiseBinDirs } from "../../../src/mise";
 import { artifactsRoot, writeFileAtomic } from "../shared/publish";
 import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../shared/r2";
 import { mergeNightlyProbesHistories } from "./merge";
@@ -107,6 +107,19 @@ function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv, pathValue: string): NodeJS
   return env;
 }
 
+function collectMisePathDirs(
+  tools: readonly { readonly tool: string; readonly version: string }[],
+  installsRoot: string,
+): { bunDirs: string[]; otherDirs: string[]; pinnedBun: string | null; pinnedRust: string | null } {
+  const pinnedBun = tools.find(entry => entry.tool === "bun")?.version ?? null;
+  const pinnedRust = tools.find(entry => entry.tool === "rust")?.version ?? null;
+  const bunDirs = pinnedBun ? resolveMiseBinDirs("bun", pinnedBun, installsRoot, { fallbackToRoot: true }) : [];
+  const otherDirs = tools
+    .filter(entry => entry.tool !== "bun")
+    .flatMap(entry => resolveMiseBinDirs(entry.tool, entry.version, installsRoot, { fallbackToRoot: true }));
+  return { bunDirs, otherDirs, pinnedBun, pinnedRust };
+}
+
 /**
  * Resolve the pinned Bun executable, `PATH`, and `RUSTUP_TOOLCHAIN` from
  * `<repoDir>/.mise.toml` (or `mise.toml`) directly on disk without ever running `mise trust`.
@@ -114,23 +127,9 @@ function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv, pathValue: string): NodeJS
 export function resolveMiseToolEnv(repoDir: string, baseEnv: NodeJS.ProcessEnv = process.env): { bunBin: string; env: NodeJS.ProcessEnv } {
   const { configFile, installsRoot, tools, errors } = readMiseTools(repoDir, baseEnv);
   if (errors.length > 0) throw new Error(`Failed to read ${errors.join("; ")} in '${repoDir}'.`);
-  const bunDirs: string[] = [];
-  const otherDirs: string[] = [];
-  let pinnedBun: string | null = null;
-
-  for (const { tool, version } of tools) {
-    const dirs = resolveMiseBinDirs(tool, version, installsRoot);
-    if (tool === "bun") {
-      pinnedBun = version;
-      bunDirs.push(...dirs);
-    } else {
-      otherDirs.push(...dirs);
-    }
-  }
-
+  const { bunDirs, otherDirs, pinnedBun, pinnedRust } = collectMisePathDirs(tools, installsRoot);
   const existingPath = (baseEnv.PATH ?? "").split(path.delimiter).filter(Boolean);
   const env = sanitizeChildEnv(baseEnv, [...new Set([...bunDirs, ...otherDirs, ...existingPath])].join(path.delimiter));
-  const pinnedRust = readRustToolchain(repoDir, tools);
   if (pinnedRust) env.RUSTUP_TOOLCHAIN = pinnedRust;
   return { bunBin: findBunExecutable(bunDirs, pinnedBun, repoDir, installsRoot, configFile ?? ".mise.toml"), env };
 }

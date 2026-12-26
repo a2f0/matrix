@@ -597,9 +597,10 @@ files. Every managed repository that pins agent-tool:
   and `.agent-tool-permissions.json`, written by
   `agent-tool permissions install --apply`, which `agents:sync` runs after
   installing skills (and which removes any retired `.gemini/policies/agent-tool.toml`);
-- wires `agent-tool permissions check` into a `push` or `pull_request` CI
-  workflow (directly or via `agents:check`, reusable workflows, composite
-  actions, run groups, pre-commit, or local scripts), so a stale rule fails CI;
+- wires `agent-tool permissions check` into a default-branch `push` or
+  `pull_request` CI workflow (directly or via `agents:check`, reusable
+  workflows, composite actions, run groups, pre-commit, or local scripts), so a
+  stale rule fails CI;
 - classifies, in the `permissions.executables` section of `agent-tool.json`,
   the installed CLIs its guidance tells agents to run through `bun x`:
   `local` for linters and compilers, `release` for deploy tools, `exec` for
@@ -614,8 +615,8 @@ are left to the user's mode, and the guide's auto-mode block makes the
 classifier hold them until the user asks. Package scripts are not classified,
 so `bun run` and `agent:run` keep the harness default.
 `bun run audit --rule harness-permissions` reports repositories that lack the
-files, have an unreadable manifest, or have no `push`/`pull_request` workflow
-that reaches `agent-tool permissions check`.
+files, have an unreadable manifest, or have no default-branch `push` or
+`pull_request` workflow that reaches `agent-tool permissions check`.
 
 ## Reviewers
 

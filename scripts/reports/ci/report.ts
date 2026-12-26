@@ -59,7 +59,7 @@ Options:
   --repo <owner/name>   Target GitHub repository (default: ${DEFAULT_CI_REPO})
   --workflow <file>     Workflow filename to include, repeatable (default: tearleads presets, or .github/workflows/*.yml in --repo-dir)
   --out <file>          Summary path (default: $MATRIX_ARTIFACTS_DIR/<name>/ci-timings.json or ../matrix-artifacts/<name>/ci-timings.json)
-  --repo-dir <dir>      A local clone agent-tool reads GitHub from (default: its matrix checkout)
+  --repo-dir <dir>      A local clone agent-tool reads GitHub from (default: its matrix checkout for a2f0/*; required outside a2f0/)
   --cache-dir <dir>     Private run store directory (default: $XDG_STATE_HOME/matrix/ci-timings or ~/.local/state/matrix/ci-timings)
   --since <YYYY-MM-DD>  Read runs created on or after this UTC day instead of the incremental default
   --import <file>       Merge a saved export instead of exporting from GitHub (repeatable; the public check still asks GitHub)

@@ -80,15 +80,23 @@ function versionBinDirs(installRoot: string): string[] {
   const directBin = path.join(installRoot, "bin");
   if (isDir(directBin)) return [directBin];
   if (dirHasExecutable(installRoot)) return [installRoot];
-  const nested = nestedBinDirs(installRoot);
-  return nested.length > 0 ? nested : [installRoot];
+  return nestedBinDirs(installRoot);
 }
 
-/** Resolve local bin directory(ies) for a single mise tool/version under `installsRoot`. */
-export function resolveMiseBinDirs(tool: string, version: string, installsRoot: string): string[] {
-  for (const dirName of miseToolDirNames(tool)) {
-    const dirs = versionBinDirs(path.join(installsRoot, dirName, version));
+/**
+ * Resolve local bin directory(ies) for a single mise tool/version under `installsRoot`.
+ * With `fallbackToRoot: true`, falls back to the first existing version directory when
+ * none of the candidate directories contains a `bin/` subdirectory or executable file.
+ */
+export function resolveMiseBinDirs(tool: string, version: string, installsRoot: string, options: { fallbackToRoot?: boolean } = {}): string[] {
+  const candidates = miseToolDirNames(tool).map(dirName => path.join(installsRoot, dirName, version));
+  for (const candidate of candidates) {
+    const dirs = versionBinDirs(candidate);
     if (dirs.length > 0) return dirs;
+  }
+  if (options.fallbackToRoot) {
+    const existing = candidates.find(isDir);
+    if (existing) return [existing];
   }
   return [];
 }

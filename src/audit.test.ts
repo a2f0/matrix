@@ -382,6 +382,15 @@ describe("audit", () => {
       "scripts/cron/lib.sh": "bun run agent-tool permissions check\n",
     });
     expect(failures(siblingSource, ["harness-permissions"])).toEqual({});
+
+    const rootVarNotSibling = checkout("root-var-not-sibling", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: ./scripts/ci.sh\n",
+      "scripts/ci.sh": '#!/usr/bin/env bash\n. "$REPO_ROOT/check.sh"\n',
+      "scripts/check.sh": "bun run agent-tool permissions check\n",
+    });
+    expect(failures(rootVarNotSibling, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
   });
 
   test("compares the pin with the registry only for remote rules", () => {

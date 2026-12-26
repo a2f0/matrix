@@ -404,7 +404,8 @@ const RUN_SCRIPT_PATTERNS = [
 const LOCAL_SCRIPT_FILE =
   /(?:^|[\s"'`(=;])(?:\.\/|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})\/)?((?:[A-Za-z0-9_.-]+\/)*scripts\/[A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))(?=[\s"'`);&|]|$)/g;
 const SIBLING_SCRIPT_FILE =
-  /(?:^|[\s"'`(=;])(?:\.\/|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})\/)([A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))(?=[\s"'`);&|]|$)/g;
+  /(?:^|[\s"'`(=;])(?:\.\/|\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})\/)([A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))(?=[\s"'`);&|]|$)/g;
+const ROOT_DIR_VAR = /(?:REPO|ROOT|TOPLEVEL|WORKSPACE|PROJECT)/i;
 
 const stripHashComments = (text: string): string =>
   text
@@ -516,9 +517,20 @@ function collectMatchedFiles(text: string, pattern: RegExp, resolve: (raw: strin
   return files;
 }
 
+function collectSiblingFiles(text: string, sourceDir: string): string[] {
+  const files: string[] = [];
+  for (const match of text.matchAll(SIBLING_SCRIPT_FILE)) {
+    const varName = match[1] ?? match[2];
+    if (varName && ROOT_DIR_VAR.test(varName)) continue;
+    const file = match[3] ? normalizeRelativeFile(path.posix.join(sourceDir, match[3])) : undefined;
+    if (file) files.push(file);
+  }
+  return files;
+}
+
 function extractFileRefs(text: string, sourceDir: string | null): string[] {
   const files = collectMatchedFiles(text, LOCAL_SCRIPT_FILE, raw => raw);
-  if (sourceDir !== null) files.push(...collectMatchedFiles(text, SIBLING_SCRIPT_FILE, raw => path.posix.join(sourceDir, raw)));
+  if (sourceDir !== null) files.push(...collectSiblingFiles(text, sourceDir));
   if (/\bpre-commit\b/.test(text)) files.push(".pre-commit-config.yaml");
   return files;
 }
@@ -545,9 +557,8 @@ function enqueueFileRefs(checkout: Checkout, item: ReachQueueItem, seenFiles: Se
 function workflowReachesPermissionsCheck(checkout: Checkout): boolean {
   const queue: ReachQueueItem[] = [];
   const seenUses = new Set<string>();
-  const defaultBranch = checkout.defaultBranch ?? "main";
   for (const raw of workflows(checkout)) {
-    const extracted = extractYamlCommands(raw, defaultBranch);
+    const extracted = extractYamlCommands(raw, checkout.defaultBranch);
     for (const text of extracted.runs) queue.push({ text, sourceDir: null });
     enqueueLocalUses(checkout, extracted.usesRefs, seenUses, queue);
   }
