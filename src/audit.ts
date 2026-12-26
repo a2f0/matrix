@@ -273,22 +273,48 @@ interface RegistryDependency {
   readonly alias: boolean;
 }
 
-/**
- * The root package.json and those of the workspace members its `workspaces`
- * patterns declare, less those a `!` pattern excludes, parsed.
- */
-function installedManifests(checkout: Checkout): Array<Record<string, unknown> | undefined> {
+/** Workspace member package.json files declared by `workspaces`, excluding negated patterns. */
+function workspaceMemberFiles(checkout: Checkout): string[] {
   const declared = checkout.packageJson?.workspaces;
   const listed: unknown = Array.isArray(declared) ? declared : object(declared)?.packages;
   const patterns = (Array.isArray(listed) ? listed : []).filter(pattern => typeof pattern === "string");
   const globs = (negated: boolean) =>
     patterns.filter(pattern => pattern.startsWith("!") === negated).map(pattern => new Bun.Glob(pattern.replace(/^!/, "").replace(/\/+$/, "")));
   const [included, excluded] = [globs(false), globs(true)];
-  const members = checkout.tracked(":(glob)**/package.json").filter(file => {
+  return checkout.tracked(":(glob)**/package.json").filter(file => {
     const directory = path.posix.dirname(file);
     return file !== "package.json" && included.some(glob => glob.match(directory)) && !excluded.some(glob => glob.match(directory));
   });
-  return [checkout.packageJson, ...members.map(file => parseObject(checkout.read(file)))];
+}
+
+/**
+ * The root package.json and those of the workspace members its `workspaces`
+ * patterns declare, less those a `!` pattern excludes, parsed.
+ */
+function installedManifests(checkout: Checkout): Array<Record<string, unknown> | undefined> {
+  return [checkout.packageJson, ...workspaceMemberFiles(checkout).map(file => parseObject(checkout.read(file)))];
+}
+
+function resolveCatalogPin(root: Record<string, unknown> | undefined, spec: string, pkg: string): string {
+  if (!spec.startsWith("catalog:")) return spec;
+  const name = spec.slice("catalog:".length);
+  const catalogs = object(root?.catalogs) ?? object(object(root?.workspaces)?.catalogs);
+  const catalog = name === "" ? (object(root?.catalog) ?? object(object(root?.workspaces)?.catalog)) : object(catalogs?.[name]);
+  const resolved = catalog?.[pkg];
+  return typeof resolved === "string" ? resolved : spec;
+}
+
+/** Workspace members that declare `@a2f0/agent-tool` with a different pin than the root. */
+function workspaceAgentToolPinProblems(checkout: Checkout, rootPin: string | undefined): string[] {
+  if (rootPin === undefined) return [];
+  const problems: string[] = [];
+  for (const file of workspaceMemberFiles(checkout)) {
+    const raw = dependency(parseObject(checkout.read(file)), AGENT_TOOL);
+    if (raw === undefined) continue;
+    const memberPin = resolveCatalogPin(checkout.packageJson, raw, AGENT_TOOL);
+    if (memberPin !== rootPin) problems.push(`${file} pins ${memberPin}, expected ${rootPin} to match root package.json`);
+  }
+  return problems;
 }
 
 /**
@@ -464,6 +490,7 @@ export const RULES: readonly Rule[] = [
       if (pin === undefined) found.push("package.json does not depend on @a2f0/agent-tool");
       else if (!EXACT_VERSION.test(pin)) found.push(`pin '${pin}' is not an exact version`);
       else if (compareVersions(pin, MINIMUM_AGENT_TOOL) < 0) found.push(`pins ${pin}, older than ${MINIMUM_AGENT_TOOL}`);
+      found.push(...workspaceAgentToolPinProblems(checkout, pin));
       if (!checkout.exists("agent-tool.json")) found.push("no agent-tool.json");
       if (!checkout.exists(".agent-tool-skills.json")) found.push("no .agent-tool-skills.json; run agent-tool skills install --apply");
       return problems(found);

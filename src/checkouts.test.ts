@@ -342,6 +342,37 @@ describe("checkoutStatus", () => {
     expect(staleInstalls([checkoutStatus(root, REPO, remote)], agentToolInstall(root))).toEqual([]);
   });
 
+  test("flags bun.lock install drift even without an agent-tool pin", async () => {
+    await syncRepo(root, REPO, remote);
+    writeFileSync(path.join(checkout, ".git", "info", "exclude"), "node_modules/\n");
+    writeFileSync(
+      path.join(checkout, "bun.lock"),
+      JSON.stringify({
+        lockfileVersion: 2,
+        workspaces: { "": { name: "demo", devDependencies: { playwright: "1.66.1" } } },
+        packages: { playwright: ["playwright@1.66.1", "", {}, "sha512-x"] },
+      }),
+    );
+    gitIn(checkout, "add", "bun.lock");
+    gitIn(checkout, "commit", "-q", "-m", "add bun.lock");
+    gitIn(checkout, "push", "-q", "origin", "HEAD");
+    gitIn(checkout, "fetch", "-q", "origin");
+
+    const missing = checkoutStatus(root, REPO, remote);
+    expect(missing).toMatchObject({
+      ready: true,
+      install: { lockfile: "bun.lock", current: false, staleCount: 1, stale: [{ package: "playwright", locked: "1.66.1", installed: null }] },
+    });
+    expect(staleInstalls([missing])).toEqual([REPO]);
+
+    const installed = path.join(checkout, "node_modules", "playwright");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(path.join(installed, "package.json"), `${JSON.stringify({ name: "playwright", version: "1.66.1" })}\n`);
+    const current = checkoutStatus(root, REPO, remote);
+    expect(current).toMatchObject({ ready: true, install: { lockfile: "bun.lock", current: true, staleCount: 0, stale: [] } });
+    expect(staleInstalls([current])).toEqual([]);
+  });
+
   test("lists unmanaged checkout entries without touching them", async () => {
     await syncRepo(root, REPO, remote);
     mkdirSync(path.join(root, "checkouts", "old-clone"));

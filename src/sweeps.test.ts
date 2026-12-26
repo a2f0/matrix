@@ -58,6 +58,23 @@ describe("startSweep", () => {
       ["a2f0/missing", "skipped", "checkout missing; run sync"],
     ]);
     expect(result.repos[1]!.notes).toEqual(["node_modules holds agent-tool 0.1.19, pinned 0.1.21; run the checkout's install before its scripts"]);
+    const lockStale = startSweep(
+      root,
+      "chore/lock",
+      ["a2f0/one"],
+      () => ({
+        ...ready("a2f0/one"),
+        install: {
+          lockfile: "bun.lock",
+          current: false,
+          staleCount: 1,
+          stale: [{ package: "playwright", locked: "1.66.1", installed: null }],
+        },
+      }),
+      {},
+      at(1),
+    );
+    expect(lockStale.repos[0]!.notes).toEqual(["node_modules lags bun.lock (1 stale: playwright); run the checkout's install before its scripts"]);
   });
 
   test("keeps ledgers private in the Git common directory, never in the worktree", () => {

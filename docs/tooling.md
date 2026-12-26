@@ -360,10 +360,10 @@ Point the command at the package, as in
 too. Workspaces add this as a local rule after the standard text.
 
 `bun run sync` updates sources but never installs dependencies, so a
-checkout's `node_modules`—or matrix's own after pulling a pin bump—can hold an
-older agent-tool than its pin, and its scripts then run that older harness.
-`bun run status` lists the workspace (`workspace`) and those checkouts in
-`staleInstalls`; run the documented install before using their scripts.
+checkout's `node_modules`—or matrix's own after pulling a pin or lockfile
+change—can lag its pins or `bun.lock`. `bun run status` lists the workspace
+(`workspace`) and those checkouts in `staleInstalls`; run the documented
+install before using their scripts.
 
 ### Agent guidance
 
@@ -429,8 +429,8 @@ That checkout's guidance and skills apply; matrix's `.omp/config.yml` does
 not follow it into a different working directory. Install the checkout's
 documented dependencies and hooks before running its scripts. `sync` clones,
 fetches, and fast-forwards clean default branches; it does not install dependencies.
-For checkouts that pin agent-tool, `status.staleInstalls` also includes fresh
-clones without an installed copy.
+For checkouts with a `bun.lock` or an agent-tool pin, `status.staleInstalls`
+also includes fresh clones without installed dependencies.
 
 ### Language servers
 

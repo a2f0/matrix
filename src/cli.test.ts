@@ -114,7 +114,7 @@ test("health reports findings without the network unless asked, and exits zero",
   expect(report.suggestions).toEqual([
     "Inspect a2f0/missing before the next sweep: checkout missing; run sync.",
     // The fixture pins agent-tool without installing it.
-    "Reinstall dependencies in a2f0/good; their node_modules hold a different agent-tool than they pin.",
+    "Reinstall dependencies in a2f0/good; their node_modules lag their pinned packages or lockfile.",
   ]);
 
   const online = fakeServices({ diskSpace: () => ({ free: 31.5 * GIB, total: 926 * GIB }) });

@@ -1,6 +1,6 @@
 import type { Audit } from "./audit";
 import { branchesLine, branchSuggestions, type RemoteBranches } from "./branches";
-import { type AgentToolInstall, type CheckoutStatus, notReady, staleInstalls } from "./checkouts";
+import { type AgentToolInstall, type CheckoutStatus, notReady, staleInstalls, type WorkspaceInstall } from "./checkouts";
 import type { GitTransport } from "./gitTransport";
 import type { ReviewSyncHealth } from "./reviewSync";
 import type { Recurrence, Retro } from "./sweepRetro";
@@ -43,6 +43,8 @@ export interface HealthInputs {
   readonly statuses: CheckoutStatus[];
   /** The workspace's own agent-tool pin and installed version, when package.json pins one. */
   readonly workspaceAgentTool?: AgentToolInstall;
+  /** The workspace's agent-tool pin and bun.lock install state; supersedes workspaceAgentTool when provided. */
+  readonly workspaceInstall?: WorkspaceInstall;
   readonly unmanaged: string[];
   readonly audit: Audit;
   readonly retro: Retro;
@@ -176,7 +178,7 @@ function checkoutSuggestions(inputs: HealthInputs, notReadyList: Array<{ repo: s
   const suggestions: string[] = [];
   for (const { repo, reason } of notReadyList) suggestions.push(`Inspect ${repo} before the next sweep: ${reason}.`);
   suggestions.push(...defaultBranchSuggestions(inputs.defaultBranches ?? []));
-  if (stale.length > 0) suggestions.push(`Reinstall dependencies in ${list(stale)}; their node_modules hold a different agent-tool than they pin.`);
+  if (stale.length > 0) suggestions.push(`Reinstall dependencies in ${list(stale)}; their node_modules lag their pinned packages or lockfile.`);
   suggestions.push(...screenshotSuggestions(inputs.screenshots));
   for (const repo of inputs.discovery?.added ?? []) suggestions.push(`Onboard ${repo}: \`bun run discover --apply\`, then the onboarding steps in AGENTS.md.`);
   for (const repo of inputs.discovery?.notDiscovered ?? [])
@@ -230,7 +232,7 @@ export function assessHealth(inputs: HealthInputs): Health {
     const reason = notReady(status);
     return reason === undefined ? [] : [{ repo: status.repo, reason }];
   });
-  const stale = staleInstalls(inputs.statuses, inputs.workspaceAgentTool);
+  const stale = staleInstalls(inputs.statuses, inputs.workspaceInstall ?? inputs.workspaceAgentTool);
   const low = inputs.disk !== undefined && inputs.disk.free < MIN_FREE_DISK_GIB * GIB;
   const leftover = inputs.running ? leftoverRepos(inputs.running) : [];
   const suggestions = [...machineSuggestions(inputs, low, leftover), ...checkoutSuggestions(inputs, notReadyList, stale), ...followUpSuggestions(inputs)];

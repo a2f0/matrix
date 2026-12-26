@@ -28,7 +28,7 @@ first and check `branch` for checkouts that are not on their default branch.
 | `no-claude-md` | No tracked `CLAUDE.md` at any depth | [Onboarding](../AGENTS.md#onboarding-a-repository) step 4 |
 | `no-gemini-config` | No tracked `GEMINI.md` or file under `.gemini/` at any depth and in any case, except Gemini Code Assist's root `.gemini/config.yaml` and `.gemini/styleguide.md` | [Onboarding](../AGENTS.md#onboarding-a-repository) step 4 |
 | `ds-store-ignored` | The root `.gitignore` lists `.DS_Store` (or `**/.DS_Store`) | [Onboarding](../AGENTS.md#onboarding-a-repository) step 5 |
-| `agent-tool-pin` | An exact `@a2f0/agent-tool` pin no older than the supported minimum, `agent-tool.json`, and `.agent-tool-skills.json`; agent-tool itself is exempt | [Onboarding](../AGENTS.md#onboarding-a-repository) steps 2 and 3 |
+| `agent-tool-pin` | An exact `@a2f0/agent-tool` pin no older than the supported minimum (matching in any workspace member that also declares it), `agent-tool.json`, and `.agent-tool-skills.json`; agent-tool itself is exempt | [Onboarding](../AGENTS.md#onboarding-a-repository) steps 2 and 3 |
 | `agent-tool-latest` | With `--remote`: the pin has trailed newer releases for under 7 days | [Dependency maintenance](dependency-upgrades.md) |
 | `output-capture` | `agent:run` and `agent:logs` package scripts, and an `Output capture` section in `AGENTS.md` that names both, or a paragraph when it has no sections | [Output capture](tooling.md#output-capture) |
 | `state-machines` | An `AGENTS.md` `State machines` section naming the `explicit-state-machines` skill, and that skill installed from agent-tool 0.1.51 (agent-tool itself ships it from `skills/`) | [State machines](tooling.md#state-machines) |

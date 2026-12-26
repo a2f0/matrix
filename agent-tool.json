@@ -23,6 +23,7 @@
           "src/async.ts",
           "src/gh.ts",
           "src/git.ts",
+          "src/lockfile.ts",
           "src/manifest.ts",
           "src/markdown.ts",
           "src/options.ts",

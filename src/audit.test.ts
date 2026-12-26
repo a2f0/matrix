@@ -198,6 +198,19 @@ describe("audit", () => {
     expect(
       audit(root, [producer], selectRules(["agent-tool-pin", "agent-tool-latest"], false), statusOf, context).checkouts[0]!.skipped.map(entry => entry.rule),
     ).toEqual(["agent-tool-pin", "agent-tool-latest"]);
+
+    const memberDrift = checkout("workspace-drift", {
+      "package.json": JSON.stringify({
+        workspaces: ["packages/*"],
+        devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+        catalog: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+      }),
+      "packages/web/package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "0.1.9" } }),
+      "packages/docs/package.json": JSON.stringify({ devDependencies: { "@a2f0/agent-tool": "catalog:" } }),
+    });
+    expect(failures(memberDrift, ["agent-tool-pin"])["agent-tool-pin"]).toBe(
+      `packages/web/package.json pins 0.1.9, expected ${MINIMUM_AGENT_TOOL} to match root package.json`,
+    );
   });
 
   test("checks generated harness permissions and a CI check for them", () => {

@@ -77,10 +77,11 @@ clones: symlinks, worktrees, and linked Git directories are rejected, and any
 assume-unchanged or skip-worktree entry (including a sparse checkout) counts as
 a local change that needs attention. Entries under `checkouts/` that the
 manifest does not manage are listed as `unmanaged` and left alone.
-For the workspace (`workspace.agentTool`) and any checkout that pins
-`@a2f0/agent-tool`, `agentTool` compares the pin with the version in
-`node_modules`, and `staleInstalls` lists those that differ (`workspace` for the
-matrix root); reinstall dependencies there, which `sync` never does.
+For the workspace (`workspace`) and each checkout, `agentTool` compares any
+`@a2f0/agent-tool` pin with `node_modules` and `install` compares every direct
+and workspace registry dependency in `bun.lock` with `node_modules`.
+`staleInstalls` lists those that lag either (`workspace` for the matrix root);
+reinstall dependencies there, which `sync` never does.
 
 `audit` checks each checkout's files against the standards the matrix shares:
 agent guidance, ignore rules, agent-tool adoption, output capture, README
