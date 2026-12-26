@@ -179,6 +179,9 @@ describe("ungatedShippingJobs", () => {
       "echo FOO=1 >> $GITHUB_ENV",
       'echo "/opt/bin" 1>> "$GITHUB_PATH"',
       'printf "summary\\n" >>"$GITHUB_STEP_SUMMARY"',
+      'echo "a=1" >> "$GITHUB_OUTPUT"\nbun test',
+      'echo "a=1" >> "$GITHUB_OUTPUT" && bun test',
+      'echo "a=1" >> "$GITHUB_OUTPUT"; bun test',
     ])
       expect(gated(run)).toEqual([]);
     // A neutrally named job whose validation command itself appends to a workflow file also counts.
@@ -187,6 +190,7 @@ describe("ungatedShippingJobs", () => {
     ).toEqual([]);
     for (const run of [
       'sh scripts/release/findNewVersion.sh package.json 2>> "$GITHUB_OUTPUT"',
+      'sh scripts/release/findNewVersion.sh package.json &>> "$GITHUB_OUTPUT"',
       "sh scripts/release/findNewVersion.sh package.json >> output.txt",
       "sh scripts/release/findNewVersion.sh package.json >> $GITHUB_OUTPUT_COPY",
       'sh scripts/release/findNewVersion.sh package.json >> "$GITHUB_OUTPUT" || true',

@@ -154,8 +154,10 @@ protection (`gh api repos/{owner}/{repo}/branches/{branch}/protection`) and the
 branch's active ruleset rules
 (`gh api repos/{owner}/{repo}/rules/branches/{branch}`); the ruleset list
 endpoint also returns inactive rulesets and those targeting other branches.
-`merge.requireStrictBaseFreshness` recognizes only rulesets; leave it false
-where protection is classic.
+Leave `merge.requireStrictBaseFreshness` false ([Base freshness](#base-freshness)).
+Before committing newly installed managed skills, run the checkout's own hooks
+and linters over them; exclude managed skill directories from any linter that
+rejects them, rather than editing installed copies.
 
 Preserve branch exemptions and length limits, signature verification modes,
 attribution restrictions, hook ownership, required CI jobs, conditional skip

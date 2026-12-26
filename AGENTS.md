@@ -118,13 +118,13 @@ documented package-script entrypoints.
 
 Run finite, noisy commands through
 `bun run agent:run --label <name> -- <command> [args...]` (for example
-`bun run agent:run --label tests -- bun test`) and inspect private logs with
-`bun run agent:logs <log-path>` (inspecting required warnings, timings, and
-artifacts before accepting a check). Run `bun run check` (`bun run agent-tool runs list`
-lists earlier runs), review verdicts, structured matrix output (`sync`,
-`status`, `audit`, `health`), interactive tools, and persistent servers
-directly. Every managed repository exposes `agent:run` and `agent:logs` and
-adapts [docs/tooling.md](docs/tooling.md#output-capture).
+`bun run agent:run --label tests -- bun test`), and read private logs with
+`bun run agent:logs <log-path>` to check required warnings, timings, and
+artifacts before accepting a run. Run `bun run check`, review verdicts,
+structured matrix output (`sync`, `status`, `audit`, `health`), interactive
+tools, and persistent servers directly (`bun run agent-tool runs list` lists
+earlier `check` runs). Every managed repository exposes `agent:run` and
+`agent:logs` and adapts [docs/tooling.md](docs/tooling.md#output-capture).
 
 ## Push gates
 
@@ -226,7 +226,8 @@ directories can make delegated agents stop for permission prompts.
    on `PATH` after any `cd` ([why](docs/sweeps.md#delegate-briefs)); never run
    `mise trust`. Commit only the sweep's change.
 5. Ship each checkout independently with `ship-pr` using its pinned agent-tool
-   (or `node_modules/.bin/agent-tool --repo checkouts/<name>` when absent).
+   (or `node_modules/.bin/agent-tool --repo checkouts/<name>` from this
+   workspace when absent).
    Order producer → consumer releases: merge the producer, confirm its publish
    run and registry tarball, then start consumers against the exact version (if
    the producer's publish fails after merge, pin the first release that
@@ -240,11 +241,12 @@ directories can make delegated agents stop for permission prompts.
 7. Delegate one checkout per subagent when supported; do not edit delegated
    checkouts yourself. Cap at four delegates and two heavy suites at once
    ([scheduling](docs/sweeps.md#scheduling)). Abandon superseded branches
-   ([orphaned branches](docs/health.md#orphaned-branches)) and record them
-   `unchanged`. Record status, commits, PR, review, and friction
-   (`--retry`, `--fallback`, `--declined`, `--manual` with kebab-case causes;
-   [docs/sweeps.md](docs/sweeps.md)) via `bun run sweep record <branch> <repo>`
-   (or `bun run --cwd <workspace> sweep record`), finishing with
+   ([orphaned branches](docs/health.md#orphaned-branches)) and record the
+   checkout `unchanged`, naming the superseding PR. Record status, commits, PR,
+   review, and friction as it happens (`--retry`, `--fallback`, `--declined`,
+   `--manual` with kebab-case causes; [docs/sweeps.md](docs/sweeps.md)) via
+   `bun run sweep record <branch> <repo>` (or
+   `bun run --cwd <workspace> sweep record`), finishing with
    `bun run sweep report <branch>`.
 8. After PRs merge, use the `reset` skill (`agent-tool repo cleanup <pr> <shipped-head> --apply`,
    honoring stronger cleanup where present), prune ephemeral worktrees/clones
