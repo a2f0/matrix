@@ -81,8 +81,9 @@ cron_try_reclaim_stale_lock() {
   fi
   local reclaimed=1
   if [ -d "$lock_dir" ] && cron_lock_is_stale "$lock_dir"; then
-    rm -rf -- "$lock_dir"
-    reclaimed=0
+    if rm -rf -- "$lock_dir" 2>/dev/null; then
+      reclaimed=0
+    fi
   fi
   rmdir "$reclaim" 2>/dev/null || true
   return "$reclaimed"

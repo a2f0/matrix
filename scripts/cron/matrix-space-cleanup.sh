@@ -65,16 +65,21 @@ bun run --silent space --siblings --builds --min-age 8h ${extra[@]+"${extra[@]}"
 
 cron_prune_logs "$log_dir" 30
 
-# Refresh the clean `main` clone only after freeing disk space so a full disk
-# can neither block cleanup nor damage node_modules before space runs.
-sync_log="$(mktemp "${TMPDIR:-/tmp}/matrix-space-sync-XXXXXX" 2>/dev/null || true)"
-pull_rc=0
-cron_try_sync_clean_main "$workspace" "$BASE_PATH" "$sync_log" || pull_rc=$?
+# Refresh the clean `main` clone only when holding the workspace lock and only
+# after freeing disk space, so a full disk cannot block cleanup and a lock
+# timeout cannot mutate the checkout under another running job.
 sync_warn=""
-if [ "$pull_rc" -eq 3 ]; then
-  sync_warn="WARN: could not fast-forward $workspace; next run will retry."
-elif [ "$pull_rc" -eq 4 ]; then
-  sync_warn="WARN: could not refresh dependencies in $workspace after pulling; next run will retry."
+if [ "${CRON_LOCK_OWNED:-0}" -eq 1 ]; then
+  sync_log="$(mktemp "${TMPDIR:-/tmp}/matrix-space-sync-XXXXXX" 2>/dev/null || true)"
+  pull_rc=0
+  cron_try_sync_clean_main "$workspace" "$BASE_PATH" "$sync_log" || pull_rc=$?
+  if [ "$pull_rc" -eq 3 ]; then
+    sync_warn="WARN: could not fast-forward $workspace; next run will retry."
+  elif [ "$pull_rc" -eq 4 ]; then
+    sync_warn="WARN: could not refresh dependencies in $workspace after pulling; next run will retry."
+  fi
+else
+  sync_warn="WARN: skipped workspace refresh because workspace lock was not acquired."
 fi
 
 echo "Matrix nightly space cleanup${extra[*]:+ (with --machine)}"

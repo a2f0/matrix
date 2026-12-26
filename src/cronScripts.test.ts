@@ -370,6 +370,55 @@ describe("matrix-space-cleanup.sh", () => {
     },
     SPAWNS,
   );
+
+  test(
+    "still cleans when the workspace lock cannot be acquired, but skips pull and install",
+    async () => {
+      const root = workspace("matrix-a");
+      const beforeHead = gitIn(root, "rev-parse", "HEAD");
+      const pusher = path.join(temporary, "space-locked-pusher");
+      gitIn(temporary, "clone", "-q", "-b", "main", path.join(temporary, "origins", "matrix-a.git"), pusher);
+      writeFileSync(path.join(pusher, "README.md"), "locked-advance\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance");
+      gitIn(pusher, "push", "-q", "origin", "main");
+
+      const lockDir = path.join(home, ".hermes", "locks");
+      const readyFile = path.join(temporary, "space-lock-ready");
+      const holder = spawn(
+        "bash",
+        [
+          "-c",
+          `. "${path.join(root, "scripts", "cron", "lib.sh")}"; cron_acquire_lock "${root}" "metrics-job" || exit 1; touch "${readyFile}"; exec /bin/sleep 30`,
+        ],
+        {
+          env: { HOME: home, PATH: "/usr/bin:/bin", MATRIX_CRON_LOCK_DIR: lockDir },
+          stdio: "ignore",
+        },
+      );
+      try {
+        const deadline = Date.now() + 5_000;
+        while (!existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(25);
+        expect(existsSync(readyFile)).toBe(true);
+
+        const result = run(root, "matrix-space-cleanup.sh", {
+          STUB_DOW: "3",
+          MATRIX_CRON_LOCK_DIR: lockDir,
+          MATRIX_CRON_LOCK_WAIT: "0",
+        });
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain("WARN: proceeding with space cleanup without workspace lock.");
+        expect(result.stdout).toContain("Totals: 1 GB");
+        expect(result.stdout).toContain("WARN: skipped workspace refresh because workspace lock was not acquired.");
+        expect(gitIn(root, "rev-parse", "HEAD")).toBe(beforeHead);
+        expect(calls().filter(entry => entry.includes("install --frozen-lockfile"))).toEqual([]);
+      } finally {
+        holder.kill("SIGKILL");
+        await new Promise(resolve => holder.once("close", resolve));
+      }
+    },
+    SPAWNS,
+  );
 });
 
 describe("tearleads-metrics-nightly.sh", () => {
