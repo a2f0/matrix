@@ -237,13 +237,80 @@ function applyExclusions(tail: string, reviewer: string, allowed: Set<string>): 
   }
 }
 
+function isCommandSeparator(command: string, index: number): boolean {
+  const ch = command[index]!;
+  if (ch === ";" || ch === "|" || ch === "\n" || ch === ")") return true;
+  if (ch !== "&") return false;
+  const prev = command[index - 1] ?? "";
+  const next = command[index + 1] ?? "";
+  return prev !== ">" && next !== ">" && !/\d/.test(next);
+}
+
+interface TailState {
+  quote: "'" | '"' | null;
+  subDepth: number;
+  out: string;
+}
+
+function consumeBackslash(command: string, index: number, state: TailState): number {
+  const next = command[index + 1];
+  if (next === "\n") {
+    state.out += " ";
+    return 1;
+  }
+  if (next === "\r" && command[index + 2] === "\n") {
+    state.out += " ";
+    return 2;
+  }
+  state.out += command.slice(index, index + 2);
+  return 1;
+}
+
+function stepUnquotedTail(command: string, index: number, state: TailState): number | "stop" {
+  const ch = command[index]!;
+  if (ch === "'" || ch === '"') {
+    state.quote = ch;
+  } else if (ch === "$" && command[index + 1] === "(") {
+    state.subDepth += 1;
+    state.out += "$(";
+    return 1;
+  } else if (ch === ")" && state.subDepth > 0) {
+    state.subDepth -= 1;
+  } else if (state.subDepth === 0 && isCommandSeparator(command, index)) {
+    return "stop";
+  }
+  state.out += ch;
+  return 0;
+}
+
+function stepTailChar(command: string, index: number, state: TailState): number | "stop" {
+  const ch = command[index]!;
+  if (state.quote === "'") {
+    if (ch === "'") state.quote = null;
+    state.out += ch;
+    return 0;
+  }
+  if (ch === "\\" && index + 1 < command.length) return consumeBackslash(command, index, state);
+  if (state.quote === '"') {
+    if (ch === '"') state.quote = null;
+    state.out += ch;
+    return 0;
+  }
+  return stepUnquotedTail(command, index, state);
+}
+
+function sliceCommandTail(command: string, start: number): string {
+  const state: TailState = { quote: null, subDepth: 0, out: "" };
+  for (let i = start; i < command.length; i++) {
+    const step = stepTailChar(command, i, state);
+    if (step === "stop") break;
+    i += step;
+  }
+  return state.out;
+}
+
 function invocationAccepts(command: string, invocationEnd: number, reviewer: string): ReadonlySet<string> {
-  // Join backslash line continuations before splitting on shell command separators (including lone `&`, keeping `2>&1` and `&>`).
-  const tail =
-    command
-      .slice(invocationEnd)
-      .replace(/\\\r?\n/g, " ")
-      .split(/(?:&&|\|\||(?<![>&])&(?![&>\d])|[;|\n)])/)[0] ?? "";
+  const tail = sliceCommandTail(command, invocationEnd);
   let allowed: Set<string>;
   if (reviewer === "auto") {
     allowed = new Set(REVIEWERS);
@@ -558,14 +625,16 @@ function resolveExtractedTimes(
   resultTimestamp: string | null,
   isBackground: boolean,
   receiptDurationMs: number | null,
+  startOffsetMs = 0,
+  deriveFinishFromDuration = false,
 ): { startedIso: string; finishedIso: string; windowEndMs: number; durationMs: number } | null {
   const startRaw = startedAt ?? resultTimestamp;
   if (!startRaw || !Number.isFinite(Date.parse(startRaw))) return null;
-  const startMs = Date.parse(startRaw);
+  const startMs = Date.parse(startRaw) + startOffsetMs;
   const resultMs = resultTimestamp && Number.isFinite(Date.parse(resultTimestamp)) ? Date.parse(resultTimestamp) : startMs;
   const durationMs = receiptDurationMs ?? (isBackground ? 0 : Math.max(0, resultMs - startMs));
-  // For background reviews, derive finishedAt from startedAt + receiptDurationMs rather than the later log-read time.
-  const finishMs = isBackground ? startMs + durationMs : resultMs;
+  // For background reviews or multi-attempt sequential fallback chains, derive finishedAt from startedAt + durationMs.
+  const finishMs = isBackground || deriveFinishFromDuration ? startMs + durationMs : resultMs;
   return {
     startedIso: new Date(startMs).toISOString(),
     finishedIso: new Date(finishMs).toISOString(),
@@ -581,10 +650,12 @@ function buildExtracted(
   precedingText: string,
   resultTimestamp: string | null,
   resolveRepo: (dir: string | null) => string | null,
+  startOffsetMs = 0,
+  deriveFinishFromDuration = false,
 ): ExtractedReview | null {
   const isBackground = linked.kind === "background";
   const effectiveFinish = linked.kind === "background" ? resultTimestamp : (linked.finishTimestamp ?? resultTimestamp);
-  const times = resolveExtractedTimes(linked.origin.timestamp, effectiveFinish, isBackground, receipt.durationMs);
+  const times = resolveExtractedTimes(linked.origin.timestamp, effectiveFinish, isBackground, receipt.durationMs, startOffsetMs, deriveFinishFromDuration);
   if (!times) return null;
   const targetDir = extractTargetDir(linked.origin.command, linked.origin.cwd, receipt.reviewer);
   const sameDir = targetDir !== null && linked.origin.cwd !== null && path.resolve(targetDir) === path.resolve(linked.origin.cwd);
@@ -605,27 +676,45 @@ function buildExtracted(
   };
 }
 
+function recordReceiptSlice(
+  candidates: readonly LinkedLaunch[],
+  slice: string,
+  precedingText: string,
+  multipleReceipts: boolean,
+  offsetByOrigin: Map<string, number>,
+  resultTs: string | null,
+  state: TranscriptScanState,
+): void {
+  const receipt = parseReceiptObject(slice);
+  if (!receipt) {
+    state.invalid += 1;
+    return;
+  }
+  const chosen = selectOriginForReceipt(candidates, receipt.reviewer);
+  if (!chosen) {
+    state.unlinked += 1;
+    return;
+  }
+  const single = findReviewInvocations(chosen.origin.command).length === 1;
+  const startOffsetMs = single ? (offsetByOrigin.get(chosen.origin.id) ?? 0) : 0;
+  const deriveFinish = single && multipleReceipts && receipt.durationMs !== null;
+  const extracted = buildExtracted(chosen, receipt, slice, precedingText, resultTs, state.resolveRepo, startOffsetMs, deriveFinish);
+  if (!extracted) {
+    state.invalid += 1;
+    return;
+  }
+  if (single) offsetByOrigin.set(chosen.origin.id, startOffsetMs + extracted.durationMs);
+  if (!state.byId.has(extracted.id)) state.byId.set(extracted.id, extracted);
+}
+
 function processReceipts(candidates: readonly LinkedLaunch[], text: string, resultTs: string | null, state: TranscriptScanState): void {
+  const slices = findReceiptSlices(text);
+  const offsetByOrigin = new Map<string, number>();
   let prevEnd = 0;
-  for (const { slice, index } of findReceiptSlices(text)) {
+  for (const { slice, index } of slices) {
     const precedingText = text.slice(prevEnd, index);
     prevEnd = index + slice.length;
-    const receipt = parseReceiptObject(slice);
-    if (!receipt) {
-      state.invalid += 1;
-      continue;
-    }
-    const chosen = selectOriginForReceipt(candidates, receipt.reviewer);
-    if (!chosen) {
-      state.unlinked += 1;
-      continue;
-    }
-    const extracted = buildExtracted(chosen, receipt, slice, precedingText, resultTs, state.resolveRepo);
-    if (!extracted) {
-      state.invalid += 1;
-      continue;
-    }
-    if (!state.byId.has(extracted.id)) state.byId.set(extracted.id, extracted);
+    recordReceiptSlice(candidates, slice, precedingText, slices.length > 1, offsetByOrigin, resultTs, state);
   }
 }
 
