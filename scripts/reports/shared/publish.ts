@@ -91,3 +91,13 @@ export function groupSorted<T>(items: readonly T[], keyOf: (item: T) => string):
 export function rate(part: number, whole: number): number | null {
   return whole === 0 ? null : Math.round((part / whole) * 10_000) / 10_000;
 }
+
+/** Run an async report CLI entrypoint, writing any thrown error message to stderr and returning exit code 1. */
+export async function runReportCli(inner: () => Promise<number>): Promise<number> {
+  try {
+    return await inner();
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+}

@@ -46,6 +46,8 @@
         "include": [
           "src/audit.ts",
           "src/auditCheckout.ts",
+          "src/auditMise.ts",
+          "src/auditPermissions.ts",
           "src/branches.ts",
           "src/cycleGuards.ts",
           "src/deps.ts",

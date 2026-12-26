@@ -4,8 +4,8 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { checkoutPath } from "../../../src/manifest";
 import { readMiseTools, resolveMiseBinDirs } from "../../../src/mise";
-import { artifactsRoot, writeFileAtomic } from "../shared/publish";
-import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../shared/r2";
+import { artifactsRoot, runReportCli, writeFileAtomic } from "../shared/publish";
+import { type RemoteStore, resolveMirrorRemote } from "../shared/r2";
 import { mergeNightlyProbesHistories } from "./merge";
 import {
   assertNightlyProbesHistory,
@@ -298,14 +298,6 @@ function parsePositiveInt(raw: string | undefined, flag: string): number | undef
   return Number(raw);
 }
 
-function resolveRemote(mirrorR2: boolean, envFile: string | undefined): ProbesReportOptions["remote"] {
-  if (envFile && !mirrorR2) throw new Error("--r2-env-file requires --mirror-r2.");
-  if (!mirrorR2) return null;
-  const target = resolveR2PullTarget({ envFile });
-  if (!target) throw new Error("R2 configuration is required with --mirror-r2.");
-  return { store: createR2ObjectStore(target), prefix: target.prefix };
-}
-
 const resolved = (value: string | undefined): string | undefined => (value ? path.resolve(value) : undefined);
 
 async function runInner(argv: string[]): Promise<number> {
@@ -338,17 +330,12 @@ async function runInner(argv: string[]): Promise<number> {
     probes: parseProbeList(values.probes),
     timeoutMs: parsePositiveInt(values["timeout-ms"], "--timeout-ms"),
     mirrorOnly: values["mirror-only"],
-    remote: resolveRemote(values["mirror-r2"], resolved(values["r2-env-file"])),
+    remote: resolveMirrorRemote(values["mirror-r2"], resolved(values["r2-env-file"])),
   });
   process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
   return 0;
 }
 
-export async function run(argv: string[]): Promise<number> {
-  try {
-    return await runInner(argv);
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
-  }
+export function run(argv: string[]): Promise<number> {
+  return runReportCli(() => runInner(argv));
 }

@@ -51,21 +51,13 @@ function buildCanonicalRepoMap(allowedRepos: readonly string[]): Map<string, str
   return map;
 }
 
-function filterAllowedRuns(runs: readonly PairedReviewRun[], canonical: ReadonlyMap<string, string>): { allowed: PairedReviewRun[]; dropped: number } {
-  const allowed: PairedReviewRun[] = [];
+function filterAllowedByRepo<T extends { readonly repo: string | null }>(
+  items: readonly T[],
+  canonical: ReadonlyMap<string, string>,
+): { allowed: Array<T & { readonly repo: string }>; dropped: number } {
+  const allowed: Array<T & { readonly repo: string }> = [];
   let dropped = 0;
-  for (const run of runs) {
-    const repo = run.repo ? canonical.get(run.repo.toLowerCase()) : undefined;
-    if (!repo) dropped += 1;
-    else allowed.push({ ...run, repo });
-  }
-  return { allowed, dropped };
-}
-
-function filterAllowedCarried(carried: readonly RawCarriedEvent[], canonical: ReadonlyMap<string, string>): { allowed: RawCarriedEvent[]; dropped: number } {
-  const allowed: RawCarriedEvent[] = [];
-  let dropped = 0;
-  for (const item of carried) {
+  for (const item of items) {
     const repo = item.repo ? canonical.get(item.repo.toLowerCase()) : undefined;
     if (!repo) dropped += 1;
     else allowed.push({ ...item, repo });
@@ -370,8 +362,8 @@ function newestTimestamp(runs: readonly PairedReviewRun[], carried: readonly Raw
  */
 export function buildPublicReviewsSummary(options: BuildSummaryOptions): BuildSummaryResult {
   const canonical = buildCanonicalRepoMap(options.allowedRepos);
-  const { allowed: runs, dropped: droppedRuns } = filterAllowedRuns(options.runs, canonical);
-  const { allowed: carried, dropped: droppedCarried } = filterAllowedCarried(options.carried, canonical);
+  const { allowed: runs, dropped: droppedRuns } = filterAllowedByRepo(options.runs, canonical);
+  const { allowed: carried, dropped: droppedCarried } = filterAllowedByRepo(options.carried, canonical);
   const allowedPrs = options.prs
     .map(pr => {
       const repo = canonical.get(pr.repo.toLowerCase());
