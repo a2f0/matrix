@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ROOT } from "./cli";
 import { gitIn, gitInit, SPAWNS, tempDir } from "./testFixtures";
@@ -165,6 +165,127 @@ describe("matrix-health.sh", () => {
     },
     SPAWNS,
   );
+
+  test(
+    "fast-forwards a clean main workspace when origin advances and skips self-pull when dirty",
+    () => {
+      const root = workspace("matrix-a");
+      const pusher = path.join(temporary, "pusher");
+      gitIn(temporary, "clone", "-q", "-b", "main", path.join(temporary, "origins", "matrix-a.git"), pusher);
+      writeFileSync(path.join(pusher, "README.md"), "updated\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance");
+      gitIn(pusher, "push", "-q", "origin", "main");
+      const targetHead = gitIn(pusher, "rev-parse", "HEAD");
+
+      const updated = run(root, "matrix-health.sh", { STUB_FAIL: "install --frozen-lockfile=1" });
+      expect(updated.status).toBe(0);
+      expect(gitIn(root, "rev-parse", "HEAD")).toBe(targetHead);
+      expect(updated.stdout).toContain("Could not refresh dependencies");
+
+      // Next run retries bun install even though HEAD is already current, then clears the pending marker.
+      const retried = run(root, "matrix-health.sh");
+      expect(retried.status).toBe(0);
+      expect(retried.stdout).toBe("HEALTH REPORT\n");
+      expect(calls()).toEqual([
+        `${root}|install --frozen-lockfile`,
+        `${root}|run --silent sync`,
+        `${root}|run --silent health --remote --markdown`,
+        `${root}|install --frozen-lockfile`,
+        `${root}|run --silent sync`,
+        `${root}|run --silent health --remote --markdown`,
+      ]);
+
+      // Advance origin again; a dirty workspace must not pull or reinstall, yet health still runs.
+      writeFileSync(path.join(pusher, "README.md"), "second\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance-2");
+      gitIn(pusher, "push", "-q", "origin", "main");
+      writeFileSync(path.join(root, "local.tmp"), "wip\n");
+      const dirty = run(root, "matrix-health.sh");
+      expect(dirty.status).toBe(0);
+      expect(gitIn(root, "rev-parse", "HEAD")).toBe(targetHead);
+      expect(readFileSync(path.join(root, "local.tmp"), "utf8")).toBe("wip\n");
+      expect(calls().filter(entry => entry.includes("install --frozen-lockfile"))).toHaveLength(2);
+    },
+    SPAWNS,
+  );
+
+  test(
+    "serializes concurrent jobs via the workspace lock and reclaims dead-PID and aged pidless locks",
+    async () => {
+      const root = workspace("matrix-a");
+      const lockDir = path.join(home, ".hermes", "locks");
+      const readyFile = path.join(temporary, "lock-ready");
+      const holder = spawn(
+        "bash",
+        [
+          "-c",
+          `. "${path.join(root, "scripts", "cron", "lib.sh")}"; cron_acquire_lock "${root}" "holder-job" || exit 1; touch "${readyFile}"; exec /bin/sleep 30`,
+        ],
+        {
+          env: { HOME: home, PATH: "/usr/bin:/bin", MATRIX_CRON_LOCK_DIR: lockDir },
+          stdio: "ignore",
+        },
+      );
+      let lockName = "";
+      try {
+        const deadline = Date.now() + 5_000;
+        while (!existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(25);
+        expect(existsSync(readyFile)).toBe(true);
+        lockName = readdirSync(lockDir).find(name => name.endsWith(".lock")) ?? "";
+        expect(lockName).not.toBe("");
+
+        const contended = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+        expect(contended.status).toBe(1);
+        expect(contended.stdout).toContain("timed out after 0s waiting for workspace lock held by 'holder-job'");
+
+        // Even an old lock (e.g. after machine sleep) is NOT reclaimed while its holder PID & start time match.
+        const fourHoursAgo = Math.floor(Date.now() / 1000) - 4 * 3600;
+        utimesSync(path.join(lockDir, lockName), fourHoursAgo, fourHoursAgo);
+        const stillHeld = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+        expect(stillHeld.status).toBe(1);
+        expect(stillHeld.stdout).toContain("held by 'holder-job'");
+      } finally {
+        holder.kill("SIGKILL");
+        await new Promise(resolve => holder.once("close", resolve));
+      }
+
+      // Dead-PID lock is reclaimed automatically.
+      const recovered = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+      expect(recovered.status).toBe(0);
+      expect(recovered.stdout).toBe("HEALTH REPORT\n");
+      expect(readdirSync(lockDir)).toEqual([]);
+
+      // PID reuse (same live PID, mismatched recorded lstart) is also reclaimed automatically.
+      const reusedLock = path.join(lockDir, lockName);
+      mkdirSync(reusedLock, { recursive: true });
+      writeFileSync(path.join(reusedLock, "pid"), `${process.pid}\n`);
+      writeFileSync(path.join(reusedLock, "lstart"), "Mon Jan  1 00:00:00 2001\n");
+      const fromReused = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+      expect(fromReused.status).toBe(0);
+      expect(fromReused.stdout).toBe("HEALTH REPORT\n");
+      expect(readdirSync(lockDir)).toEqual([]);
+
+      // Aged pidless lock (simulating kill before writing pid or ENOSPC) is also reclaimed.
+      const orphanLock = path.join(lockDir, lockName);
+      mkdirSync(orphanLock, { recursive: true });
+      const threeMinutesAgo = Math.floor(Date.now() / 1000) - 180;
+      utimesSync(orphanLock, threeMinutesAgo, threeMinutesAgo);
+      const fromPidless = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+      expect(fromPidless.status).toBe(0);
+      expect(fromPidless.stdout).toBe("HEALTH REPORT\n");
+      expect(readdirSync(lockDir)).toEqual([]);
+
+      // Unwritable lock root fails fast instead of waiting.
+      const blockerFile = path.join(temporary, "not-a-dir");
+      writeFileSync(blockerFile, "file\n");
+      const unwritable = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: blockerFile, MATRIX_CRON_LOCK_WAIT: "60" });
+      expect(unwritable.status).toBe(1);
+      expect(unwritable.stdout).toContain("not writable");
+    },
+    SPAWNS,
+  );
 });
 
 describe("matrix-space-cleanup.sh", () => {
@@ -183,8 +304,7 @@ describe("matrix-space-cleanup.sh", () => {
       }
       const weekday = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "3" });
       expect(weekday.status).toBe(0);
-      expect(weekday.stdout).toStartWith("Matrix nightly space cleanup\n");
-      expect(weekday.stdout).toContain("Totals: 1 GB\n");
+      expect(weekday.stdout.split("\n").slice(0, 2)).toEqual(["Matrix nightly space cleanup", "Totals: 1 GB"]);
       expect(logs("matrix-space-cleanup")).toHaveLength(30);
       expect(logs("matrix-space-cleanup")).not.toContain(path.join(reports, "2026-01-01T030000.txt"));
       const sunday = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "7" });
@@ -218,6 +338,84 @@ describe("matrix-space-cleanup.sh", () => {
       const result = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "3", STUB_FAIL: `${SPACE}=3` });
       expect(result.status).toBe(3);
       expect(result.stdout).toContain("agent-tool space exited 3; last lines:");
+    },
+    SPAWNS,
+  );
+
+  test(
+    "warns with sync output when self-pull or post-pull install fails and still cleans",
+    () => {
+      const root = workspace("matrix-a");
+      gitIn(root, "remote", "set-url", "origin", path.join(temporary, "missing-origin.git"));
+      const pullFail = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "3" });
+      expect(pullFail.status).toBe(0);
+      expect(pullFail.stdout.split("\n").slice(0, 2)).toEqual(["Matrix nightly space cleanup", "Totals: 1 GB"]);
+      expect(pullFail.stdout).toContain("WARN: could not fast-forward");
+
+      // Restore origin, advance it, and fail bun install: cleanup runs first and warns about the post-cleanup install failure.
+      gitIn(root, "remote", "set-url", "origin", path.join(temporary, "origins", "matrix-a.git"));
+      const pusher = path.join(temporary, "space-pusher");
+      gitIn(temporary, "clone", "-q", "-b", "main", path.join(temporary, "origins", "matrix-a.git"), pusher);
+      writeFileSync(path.join(pusher, "README.md"), "space-advance\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance");
+      gitIn(pusher, "push", "-q", "origin", "main");
+      const installFail = run(root, "matrix-space-cleanup.sh", {
+        STUB_DOW: "3",
+        STUB_FAIL: "install --frozen-lockfile=1",
+      });
+      expect(installFail.status).toBe(0);
+      expect(installFail.stdout.split("\n").slice(0, 2)).toEqual(["Matrix nightly space cleanup", "Totals: 1 GB"]);
+      expect(installFail.stdout).toContain("WARN: could not refresh dependencies");
+    },
+    SPAWNS,
+  );
+
+  test(
+    "still cleans when the workspace lock cannot be acquired, but skips pull and install",
+    async () => {
+      const root = workspace("matrix-a");
+      const beforeHead = gitIn(root, "rev-parse", "HEAD");
+      const pusher = path.join(temporary, "space-locked-pusher");
+      gitIn(temporary, "clone", "-q", "-b", "main", path.join(temporary, "origins", "matrix-a.git"), pusher);
+      writeFileSync(path.join(pusher, "README.md"), "locked-advance\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance");
+      gitIn(pusher, "push", "-q", "origin", "main");
+
+      const lockDir = path.join(home, ".hermes", "locks");
+      const readyFile = path.join(temporary, "space-lock-ready");
+      const holder = spawn(
+        "bash",
+        [
+          "-c",
+          `. "${path.join(root, "scripts", "cron", "lib.sh")}"; cron_acquire_lock "${root}" "metrics-job" || exit 1; touch "${readyFile}"; exec /bin/sleep 30`,
+        ],
+        {
+          env: { HOME: home, PATH: "/usr/bin:/bin", MATRIX_CRON_LOCK_DIR: lockDir },
+          stdio: "ignore",
+        },
+      );
+      try {
+        const deadline = Date.now() + 5_000;
+        while (!existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(25);
+        expect(existsSync(readyFile)).toBe(true);
+
+        const result = run(root, "matrix-space-cleanup.sh", {
+          STUB_DOW: "3",
+          MATRIX_CRON_LOCK_DIR: lockDir,
+          MATRIX_CRON_LOCK_WAIT: "0",
+        });
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain("WARN: proceeding with space cleanup without workspace lock.");
+        expect(result.stdout).toContain("Totals: 1 GB");
+        expect(result.stdout).toContain("WARN: skipped workspace refresh because workspace lock was not acquired.");
+        expect(gitIn(root, "rev-parse", "HEAD")).toBe(beforeHead);
+        expect(calls().filter(entry => entry.includes("install --frozen-lockfile"))).toEqual([]);
+      } finally {
+        holder.kill("SIGKILL");
+        await new Promise(resolve => holder.once("close", resolve));
+      }
     },
     SPAWNS,
   );

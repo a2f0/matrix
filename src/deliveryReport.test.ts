@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { buildDeliverySummary, commitType, deliveryStats, sizeBucket, trafficTrend } from "../scripts/reports/delivery/aggregate";
-import { fetchMergedPrs, ghWithRetry, type MergedPr } from "../scripts/reports/delivery/prs";
+import { fetchMergedPrs, type MergedPr } from "../scripts/reports/delivery/prs";
 import { defaultDeliveryPath, generateDeliveryReport, run as runCli } from "../scripts/reports/delivery/report";
 import { assertDeliverySummary } from "../scripts/reports/delivery/schema";
 import { parseTraffic, serializeTraffic } from "../scripts/reports/traffic/history";
@@ -118,32 +118,6 @@ test("pages every merged pull request, keeping only aggregate inputs, and stops 
   const hidden = { repository: { ...RECORDED_PAGE.repository, isPrivate: true } };
   expect(fetchMergedPrs(REPO, null, () => hidden)).toEqual({ isPrivate: true, prs: [] });
   expect(() => fetchMergedPrs(REPO, null, () => ({ repository: null }))).toThrow("no repository");
-});
-
-test("retries only transient gh failures, a bounded number of times", () => {
-  const sleeps: number[] = [];
-  let calls = 0;
-  const flaky = () => {
-    calls += 1;
-    if (calls < 3) throw new Error("gh api failed (gh: HTTP 502).");
-    return "ok";
-  };
-  expect(ghWithRetry(["api"], flaky, ms => sleeps.push(ms))).toBe("ok");
-  expect(sleeps).toEqual([2_000, 4_000]);
-  calls = 0;
-  const denied = () => {
-    calls += 1;
-    throw new Error("gh api failed (gh: HTTP 401).");
-  };
-  expect(() => ghWithRetry(["api"], denied, () => {})).toThrow("HTTP 401");
-  expect(calls).toBe(1);
-  calls = 0;
-  const down = () => {
-    calls += 1;
-    throw new Error("gh api failed (gh: HTTP 503).");
-  };
-  expect(() => ghWithRetry(["api"], down, () => {})).toThrow("HTTP 503");
-  expect(calls).toBe(3);
 });
 
 test("classifies Conventional Commit types and size buckets", () => {

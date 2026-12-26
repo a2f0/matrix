@@ -17,13 +17,16 @@
 # ~/.hermes/logs/tearleads-metrics-nightly/ (newest 30 runs).
 set -euo pipefail
 
-unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+script_dir="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+matrix_workspace="$(CDPATH='' cd -P -- "$script_dir/../.." && pwd -P)"
+# shellcheck source=scripts/cron/lib.sh
+. "$script_dir/lib.sh"
+
+cron_sanitize_git_env
 
 BASE_PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH="$BASE_PATH"
 
-matrix_workspace="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 github_dir="$(dirname "$matrix_workspace")"
 tearleads_repo="$github_dir/tearleads-hermes"
 secrets_dir="${MATRIX_SECRETS_DIR:-$github_dir/matrix-secrets}"
@@ -59,33 +62,15 @@ on_exit() {
 }
 
 cleanup() {
+  cron_release_lock
   rm -rf -- "$tmp_dir"
-  local count=0
-  local file
-  while IFS= read -r file; do
-    count=$((count + 1))
-    if [ "$count" -gt 30 ]; then
-      rm -f -- "$file"
-    fi
-  done < <(ls -1t "$log_dir"/*.txt 2>/dev/null || true)
+  cron_prune_logs "$log_dir" 30
 }
 
 trap on_exit EXIT
 
 bun_bin_for() {
-  local repo="$1"
-  local ver
-  ver="$(sed -n 's/^bun = "\(.*\)"$/\1/p' "$repo/.mise.toml")"
-  if [ -z "$ver" ]; then
-    echo "ERROR: could not read bun version from $repo/.mise.toml" >>"$log"
-    return 1
-  fi
-  local bin_dir="$HOME/.local/share/mise/installs/bun/$ver/bin"
-  if [ ! -x "$bin_dir/bun" ]; then
-    echo "ERROR: pinned bun $ver not found at $bin_dir/bun" >>"$log"
-    return 1
-  fi
-  printf '%s\n' "$bin_dir"
+  cron_bun_bin_for "$1" "$log"
 }
 
 sync_clean_main() {
@@ -106,15 +91,19 @@ sync_clean_main() {
     return 1
   fi
   git -C "$repo" pull --ff-only >>"$log" 2>&1
+  local pending="$repo/.git/matrix-cron-install-pending"
+  : >"$pending"
   local bun_bin
   bun_bin="$(bun_bin_for "$repo")"
   (
     cd "$repo"
     PATH="$bun_bin:$BASE_PATH" bun install --frozen-lockfile >>"$log" 2>&1
   )
+  rm -f -- "$pending"
 }
 
 current_step="preflight"
+cron_acquire_lock "$matrix_workspace" "tearleads-metrics-nightly" "$log"
 sync_clean_main "$matrix_workspace" "matrix-hermes"
 sync_clean_main "$tearleads_repo" "tearleads-hermes"
 matrix_bun="$(bun_bin_for "$matrix_workspace")"

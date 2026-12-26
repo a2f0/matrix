@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fillWindow, parseTraffic, parseViews, recordTraffic, serializeTraffic, type Traffic } from "../scripts/reports/traffic/history";
 import { loadManifest } from "./manifest";
@@ -187,9 +187,9 @@ test("the script records every repository's traffic and keeps days GitHub no lon
   expect(stored.days["2024-05-20"]).toEqual({ "a2f0/app": { views: 1, uniques: 1 } });
   expect(stored.days["2024-06-01"]).toEqual(Object.fromEntries(scope.sort().map(repo => [repo, { views: 10, uniques: 3 }])));
   expect(stored.days["2024-06-02"]).toEqual({});
-  // The history is the only file a run writes.
+  // The history is the only file a run writes, leaving no atomic-write temp files behind.
   expect(readdirSync(profile, { recursive: true }).sort()).toEqual(["traffic", path.join("traffic", "views.json")]);
-  expect(existsSync(`${file}.tmp`)).toBe(false);
+  expect(readdirSync(path.dirname(file)).filter(name => name.endsWith(".tmp"))).toEqual([]);
 
   // A history fetched later than now, from a clock that has since moved back, is left alone.
   const skewed = readFileSync(file, "utf8").replace(/"asOf": "[^"]+"/, '"asOf": "2999-01-01T00:00:00.000Z"');

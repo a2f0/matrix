@@ -23,6 +23,7 @@ test("finds Claude Code configuration directories as Claude Code and agent-tool 
   // Claude Code does not expand `~`, and the same directory twice is read once.
   expect(claudeConfigDirs(dir, { CLAUDE_CONFIG_DIR: "~/.claude2" })).toEqual([path.join(dir, ".claude"), path.join(dir, ".claude2")]);
   expect(claudeConfigDirs(dir, { CLAUDE_CONFIG_DIR: path.join(dir, ".claude2") })).toEqual([path.join(dir, ".claude2"), path.join(dir, ".claude")]);
+  expect(claudeConfigDirs(path.join(dir, "missing-home"), { CLAUDE_CONFIG_DIR: named })).toEqual([named]);
 });
 
 test("reads the managed skill names from the workspace's skills manifest", () => {

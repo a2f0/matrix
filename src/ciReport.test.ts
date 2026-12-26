@@ -438,4 +438,16 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
   expect(await runCli(["extra"])).toBe(1);
   expect(await runCli(["--import", "x.json", "--since", "2026-12-01"])).toBe(1);
   expect(await runCli(["--import", path.join(tempDir("ci-report-"), "missing.json")])).toBe(1);
+  const errors: string[] = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    errors.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    expect(await runCli(["--r2-env-file", path.join(tempDir("ci-report-"), "r2.env")])).toBe(1);
+  } finally {
+    process.stderr.write = origWrite;
+  }
+  expect(errors.join("")).toContain("--r2-env-file requires --mirror-r2.");
 });

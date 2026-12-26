@@ -10,6 +10,14 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { object } from "./packageJson";
 
+function homeEntries(home: string): string[] {
+  try {
+    return readdirSync(home);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Claude Code configuration directories: the one `CLAUDE_CONFIG_DIR` names (Claude Code does not
  * expand `~`, so only an absolute path counts), `~/.claude`, then any other `~/.claude*`
@@ -17,7 +25,7 @@ import { object } from "./packageJson";
  */
 export function claudeConfigDirs(home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const named = env.CLAUDE_CONFIG_DIR;
-  const others = readdirSync(home)
+  const others = homeEntries(home)
     .filter(name => name.startsWith(".claude") && name !== ".claude")
     .sort()
     .map(name => path.join(home, name))

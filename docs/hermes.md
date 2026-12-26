@@ -19,8 +19,9 @@ Steps 1 to 3 apply to both.
 - A GPG signing key whose passphrase gpg-agent caches. The agent jobs sign
   their commits and fail until the key is unlocked after a reboot.
 - The pinned tools under `~/.local/share/mise/installs`: Bun from each clone's
-  `.mise.toml`, and every tool a checkout the agent jobs ship pins (the
-  contributions job names ShellCheck 0.11.0). `jq` and `gh` on `PATH`.
+  `.mise.toml`, and every tool a checkout the agent jobs ship pins (for
+  example ShellCheck from `checkouts/a2f0/.mise.toml`). `jq` and `gh` on
+  `PATH`.
 - A reviewer CLI that agent-tool's review can run (Codex, Claude Code, or
   `agy`), signed in. Both agent jobs ship through `ship-pr`, which requires an
   independent review.
@@ -187,7 +188,9 @@ kept under `~/.hermes/cron/output/`.
 ## Keeping it current
 
 Script changes ship as pull requests to `scripts/cron/` and take effect once
-`~/github/matrix-hermes` is fast-forwarded; the nightly metrics job pulls it.
+`~/github/matrix-hermes` is fast-forwarded; the scheduled shell jobs share
+`scripts/cron/lib.sh` to serialize runs against the same clone via
+`~/.hermes/locks/` and fast-forward a clean `main` clone automatically.
 A prompt change also has to be applied to the stored job with
 `hermes cron edit <job-id> --prompt "$(cat scripts/cron/prompts/<file>)"`.
 `hermes backup --quick` takes a fast snapshot of Hermes's own state (settings,

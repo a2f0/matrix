@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { localDate, onDates, selectRange } from "../../../skills/merged-commits/scripts/day";
@@ -6,6 +6,7 @@ import { countDays, type DayCount, includingWorkspace, matrixScope } from "../..
 import { checkoutStatus, notReady } from "../../../src/checkouts";
 import { gitOutput } from "../../../src/git";
 import { checkoutPath, cloneUrl, loadManifest } from "../../../src/manifest";
+import { writeFileAtomic } from "../shared/publish";
 import { TRAFFIC_FILE } from "../traffic/history";
 import {
   datesToCount,
@@ -174,10 +175,7 @@ function main(args: string[]) {
     addCounts(counts, repo, days);
   }
   const history = recordCounts(existing, timeZone, window.asOf, dates, counts);
-  mkdirSync(path.dirname(file), { recursive: true });
-  // Replace the file whole, so an interrupted run leaves the previous history.
-  writeFileSync(`${file}.tmp`, serializeHistory(history));
-  renameSync(`${file}.tmp`, file);
+  writeFileAtomic(file, serializeHistory(history));
   const counted = sum(dates.flatMap(date => Object.values(history.days[date]!)));
   console.log(
     JSON.stringify(
