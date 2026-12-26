@@ -3,4 +3,4 @@
 // The report lives with the merged-commits skill; see skills/merged-commits/SKILL.md.
 import { run } from "../../skills/merged-commits/scripts/count";
 
-process.exitCode = run(process.argv.slice(2));
+process.exitCode = await run(process.argv.slice(2));

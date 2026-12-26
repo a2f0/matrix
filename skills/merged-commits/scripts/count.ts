@@ -11,7 +11,7 @@ separate totals including this workspace. Requires an authenticated gh CLI. The 
 Prints JSON with per-PR evidence; does not change repositories or GitHub.
 `;
 
-function main(args: string[]) {
+async function main(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -24,13 +24,13 @@ function main(args: string[]) {
   if (positionals.length > 1) throw new Error(USAGE);
   const day = selectDay(positionals[0] ?? "today", values.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, new Date());
   const { repos, workspace } = matrixScope(path.resolve(import.meta.dir, "../../.."));
-  console.log(JSON.stringify(buildReport(repos, workspace, day), null, 2));
+  console.log(JSON.stringify(await buildReport(repos, workspace, day), null, 2));
 }
 
 /** Print the report for `args` and return the process exit status. */
-export function run(args: string[]): number {
+export async function run(args: string[]): Promise<number> {
   try {
-    main(args);
+    await main(args);
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

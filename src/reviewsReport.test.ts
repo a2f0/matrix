@@ -396,9 +396,9 @@ test("accepts SUGGESTION verdicts, sanitizes unknown failure reasons, and enforc
   );
 });
 
-test("fetchRepoPrsViaGh paginates PRs and commits under GraphQL first:100 limit and excludes private repos", () => {
+test("fetchRepoPrsViaGh paginates PRs and commits under GraphQL first:100 limit and excludes private repos", async () => {
   const queries: string[] = [];
-  const publicResult = fetchRepoPrsViaGh("a2f0/agent-tool", "2026-12-01T00:00:00.000Z", query => {
+  const publicResult = await fetchRepoPrsViaGh("a2f0/agent-tool", "2026-12-01T00:00:00.000Z", query => {
     queries.push(query);
     expect(query).not.toContain("first: 250");
     if (query.includes("pullRequest(number: 5)")) {
@@ -463,7 +463,7 @@ test("fetchRepoPrsViaGh paginates PRs and commits under GraphQL first:100 limit 
   expect(publicResult.prs[0]!.commitOids).toEqual([HEAD_1, HEAD_2, HEAD_3]);
   expect(queries).toHaveLength(3);
 
-  const privateResult = fetchRepoPrsViaGh("a2f0/secret", "2026-12-01T00:00:00.000Z", () => ({
+  const privateResult = await fetchRepoPrsViaGh("a2f0/secret", "2026-12-01T00:00:00.000Z", () => ({
     repository: { isPrivate: true, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
   }));
   expect(privateResult).toEqual({ isPrivate: true, prs: [] });
@@ -727,4 +727,68 @@ test("preserves real bracketed/parenthesized models, sanitizes unsafe ledger mod
   expect(await runReportCli(["--skip-github"])).toBe(1);
   expect(await runReportCli(["--skip-github", "--out", path.join(dir, "x.json"), "--mirror-r2"])).toBe(1);
   expect(await runReportCli(["--local-only", "--r2-only"])).toBe(1);
+});
+
+test("generateReviewsReport fetches GitHub PRs across repositories concurrently while preserving sorted repository order", async () => {
+  const dir = makeTempDir();
+  const ledgerDir = path.join(dir, "ledger");
+  for (const [id, repo, head] of [
+    ["11111111-1111-4111-8111-111111111111", "a2f0/zeta", HEAD_1],
+    ["22222222-2222-4222-8222-222222222222", "a2f0/alpha", HEAD_2],
+    ["33333333-3333-4333-8333-333333333333", "a2f0/mid", HEAD_3],
+  ] as const) {
+    writeEvent(ledgerDir, "2026-12-20", `${id}-started.json`, {
+      schemaVersion: 1,
+      id,
+      event: "started",
+      at: "2026-12-20T10:00:00.000Z",
+      source: "live",
+      repo,
+      branch: "feat/demo",
+      prNumber: null,
+      reviewer: "claude",
+      requestedModel: null,
+      effort: "xhigh",
+      effortSource: "default",
+      baseCommit: BASE_OID,
+      headCommit: head,
+      diffBytes: 100,
+      changedFiles: 1,
+      timeoutMs: 600000,
+      maxAttempts: 2,
+      requestedBy: "agy",
+      agentToolVersion: "0.1.109",
+      machineId: "machine-1",
+    });
+    writeEvent(ledgerDir, "2026-12-20", `${id}-finished.json`, {
+      schemaVersion: 1,
+      id,
+      event: "finished",
+      at: "2026-12-20T10:01:00.000Z",
+      source: "live",
+      durationMs: 60000,
+      attempts: [{ durationMs: 60000, outcome: { status: "reviewed", verdict: "CLEAN" } }],
+      actualModel: "claude-opus-5-6",
+      outcome: { status: "reviewed", verdict: "CLEAN" },
+    });
+  }
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const outPath = path.join(dir, "summary.json");
+  const receipt = await generateReviewsReport({
+    outPath,
+    allowedRepos: ["a2f0/zeta", "a2f0/alpha", "a2f0/mid"],
+    localOnly: true,
+    ledgerDir,
+    fetchRepoPrs: async repo => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Bun.sleep(repo === "a2f0/alpha" ? 30 : 10);
+      inFlight -= 1;
+      return { isPrivate: false, prs: [] };
+    },
+  });
+  expect(maxInFlight).toBeGreaterThan(1);
+  expect(receipt.repositories).toEqual(["a2f0/alpha", "a2f0/mid", "a2f0/zeta"]);
 });

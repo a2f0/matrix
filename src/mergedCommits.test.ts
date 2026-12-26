@@ -71,7 +71,7 @@ test("relative dates use the local calendar and never include merges after the c
   expect(() => selectDay("yesterday", "Not/A_Timezone", cutoff)).toThrow();
 });
 
-test("paginates PRs by update time and all commits, deduplicating overlapping PRs", () => {
+test("paginates PRs by update time and all commits, deduplicating overlapping PRs", async () => {
   const first = pr(1, "2026-11-05T05:00:00Z", 101);
   const second = pr(2, "2026-11-06T04:59:59Z", 2);
   const oldButUpdated = pr(3, "2026-10-01T00:00:00Z", 1, "2026-11-06T10:00:00Z");
@@ -86,7 +86,7 @@ test("paginates PRs by update time and all commits, deduplicating overlapping PR
     if (query.includes('after: "commits-next"')) return { repository: { p1: { commits: commits([shared], 101) } } };
     return { repository: { p1: { commits: commits(firstPage, 101, "commits-next") }, p2: { commits: commits([shared, commit("unique")]) } } };
   };
-  const result = countRepository("example/repo", day, request);
+  const result = await countRepository("example/repo", day, request);
   expect(result).toMatchObject({
     mergedPrs: 2,
     originalCommits: 102,
@@ -110,12 +110,12 @@ test("paginates PRs by update time and all commits, deduplicating overlapping PR
   });
 });
 
-test("keeps empty repositories in totals without querying nonexistent PR commits", () => {
+test("keeps empty repositories in totals without querying nonexistent PR commits", async () => {
   const request: Graphql = query => {
     if (!query.includes("pullRequests(")) throw new Error("No PRs to fetch");
     return prs([]);
   };
-  expect(summarize([countRepository("example/empty", day, request)])).toEqual({
+  expect(summarize([await countRepository("example/empty", day, request)])).toEqual({
     repositories: 1,
     mergedPrs: 0,
     originalCommits: 0,
@@ -131,26 +131,26 @@ test.each([
   [commits([commit("a")], 2), "incomplete commit list"],
   [commits([commit("a")], 1), "commit count changed"],
   [commits([commit("a"), commit("a")], 2), "incomplete commit list"],
-])("rejects incomplete or changing commit lists rather than returning partial counts", (connection, message) => {
+])("rejects incomplete or changing commit lists rather than returning partial counts", async (connection, message) => {
   const request: Graphql = query =>
     query.includes("pullRequests(") ? prs([pr(1, "2026-11-05T12:00:00Z", 2)]) : { repository: { p1: { commits: connection } } };
-  expect(() => countRepository("example/repo", day, request)).toThrow(message);
+  await expect(countRepository("example/repo", day, request)).rejects.toThrow(message);
 });
 
-test("inaccessible repositories and API failures do not become zero counts", () => {
-  expect(() => countRepository("example/private", day, () => ({ repository: null }))).toThrow("not accessible");
+test("inaccessible repositories and API failures do not become zero counts", async () => {
+  await expect(countRepository("example/private", day, () => ({ repository: null }))).rejects.toThrow("not accessible");
   for (const missing of [{ repository: null }, { repository: { p1: null } }]) {
     const request: Graphql = query => (query.includes("pullRequests(") ? prs([pr(1, "2026-11-05T12:00:00Z", 1)]) : missing);
-    expect(() => countRepository("example/repo", day, request)).toThrow("no commit list");
+    await expect(countRepository("example/repo", day, request)).rejects.toThrow("no commit list");
   }
-  expect(() =>
+  await expect(
     countRepository("example/repo", day, () => {
       throw new Error("rate limit");
     }),
-  ).toThrow("rate limit");
+  ).rejects.toThrow("rate limit");
 });
 
-test("recovers a PR updated ahead of the cursor while paging", () => {
+test("recovers a PR updated ahead of the cursor while paging", async () => {
   let firstPageReads = 0;
   const request: Graphql = query => {
     if (!query.includes("pullRequests(")) {
@@ -162,7 +162,7 @@ test("recovers a PR updated ahead of the cursor while paging", () => {
       ? prs([pr(1, "2026-11-05T12:00:00Z", 1)], "next")
       : prs([pr(2, "2026-11-05T10:00:00Z", 1, "2026-11-06T23:47:00Z"), pr(1, "2026-11-05T12:00:00Z", 1)]);
   };
-  expect(countRepository("example/repo", day, request)).toMatchObject({
+  expect(await countRepository("example/repo", day, request)).toMatchObject({
     mergedPrs: 2,
     originalCommits: 2,
     pullRequests: [{ number: 1 }, { number: 2 }],
@@ -172,14 +172,14 @@ test("recovers a PR updated ahead of the cursor while paging", () => {
 test.each([
   ["example/Matrix", 1, 2],
   ["example/app", 2, 3],
-])("workspace-inclusive totals do not double-count a managed workspace: %s", (managedRepo, expectedRepos, expectedCommits) => {
+])("workspace-inclusive totals do not double-count a managed workspace: %s", async (managedRepo, expectedRepos, expectedCommits) => {
   const request: Graphql = query => {
     const isWorkspace = /name: "matrix"/i.test(query);
     const count = isWorkspace ? 2 : 1;
     if (query.includes("pullRequests(")) return prs([pr(1, "2026-11-05T12:00:00Z", count)]);
     return { repository: { p1: { commits: commits(isWorkspace ? [commit("shared"), commit("workspace")] : [commit("shared")]) } } };
   };
-  const result = buildReport([managedRepo], "example/matrix", day, request);
+  const result = await buildReport([managedRepo], "example/matrix", day, request);
   expect(result.managed).toMatchObject({ repositories: 1, originalCommits: managedRepo === "example/app" ? 1 : 2 });
   expect(result.includingWorkspace).toMatchObject({
     repositories: expectedRepos,
@@ -262,7 +262,7 @@ function fixture(pullRequests: PullRequest[], commitLists: Record<number, Commit
   return { request, calls };
 }
 
-test("counts each local merge date once per repository and matches the single-day report", () => {
+test("counts each local merge date once per repository and matches the single-day report", async () => {
   const { request } = fixture(
     [
       pr(1, "2026-11-05T12:00:00Z", 2),
@@ -275,7 +275,7 @@ test("counts each local merge date once per repository and matches the single-da
     { 1: [commit("a"), commit("b")], 2: [commit("b"), commit("c")], 3: [commit("c")], 4: [commit("d")], 5: [commit("e")] },
   );
   const range = selectRange("2026-11-04", "2026-11-05", "America/New_York", now);
-  expect(countDays("example/repo", range, request)).toEqual(
+  expect(await countDays("example/repo", range, request)).toEqual(
     new Map([
       ["2026-11-05", { pullRequests: 1, commits: 2 }],
       ["2026-11-04", { pullRequests: 2, commits: 2 }],
@@ -285,11 +285,11 @@ test("counts each local merge date once per repository and matches the single-da
     ["2026-11-04", 2],
     ["2026-11-05", 2],
   ] as const) {
-    expect(countRepository("example/repo", selectDay(date, "America/New_York", now), request).originalCommits).toBe(commitsThatDay);
+    expect((await countRepository("example/repo", selectDay(date, "America/New_York", now), request)).originalCommits).toBe(commitsThatDay);
   }
 });
 
-test("a range limited to some dates reads no commits of PRs merged on the others", () => {
+test("a range limited to some dates reads no commits of PRs merged on the others", async () => {
   const queried: number[] = [];
   const { request } = fixture([pr(1, "2026-11-03T12:00:00Z", 1), pr(2, "2026-11-04T12:00:00Z", 1), pr(3, "2026-11-05T12:00:00Z", 1)], {
     1: [commit("a")],
@@ -301,16 +301,33 @@ test("a range limited to some dates reads no commits of PRs merged on the others
     return request(query);
   };
   const range = onDates(selectRange("2026-11-03", "2026-11-05", "UTC", now), ["2026-11-03", "2026-11-05"]);
-  expect([...countDays("example/repo", range, recording).keys()].sort()).toEqual(["2026-11-03", "2026-11-05"]);
+  expect([...(await countDays("example/repo", range, recording)).keys()].sort()).toEqual(["2026-11-03", "2026-11-05"]);
   expect(queried.sort()).toEqual([1, 3]);
 });
 
-test("a range reads commits in batches across days, not one query per day", () => {
+test("a range reads commits in batches across days, not one query per day", async () => {
   const many = Array.from({ length: 25 }, (_, index) => pr(index + 1, `2026-10-${String(index + 1).padStart(2, "0")}T12:00:00Z`, 1));
   const { request, calls } = fixture(many, Object.fromEntries(many.map(entry => [entry.number, [commit(`c${entry.number}`)]])));
-  const days = countDays("example/repo", selectRange("2026-10-01", "2026-11-05", "UTC", now), request);
+  const days = await countDays("example/repo", selectRange("2026-10-01", "2026-11-05", "UTC", now), request);
   expect(days.size).toBe(25);
   expect(calls).toEqual({ pullRequests: 2, commits: 2 });
+});
+
+test("buildReport fetches repositories concurrently while preserving manifest order", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const request: Graphql = async query => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await Bun.sleep(15);
+    inFlight -= 1;
+    if (query.includes("pullRequests(")) return prs([]);
+    return { repository: {} };
+  };
+  const repos = ["example/a", "example/b", "example/c", "example/d"];
+  const result = await buildReport(repos, "example/matrix", day, request);
+  expect(maxInFlight).toBeGreaterThan(1);
+  expect(result.repositories.map(entry => entry.repo)).toEqual([...repos, "example/matrix"]);
 });
 
 test("the workspace joins the managed repositories once", () => {
@@ -329,22 +346,22 @@ describe("pull requests over GitHub's 250-commit list", () => {
     return { repository: { p7: { commits: commits(nodes, 300, page < 2 ? String((page + 1) * 100) : null) } } };
   };
 
-  test("count every commit from the comparison of the PR's base and head", () => {
+  test("count every commit from the comparison of the PR's base and head", async () => {
     const calls: string[] = [];
     const compared: Compare = (repo, base, head) => {
       calls.push(`${repo} ${base}...${head}`);
       return Array.from({ length: 300 }, (_, index) => commit(`c${index}`, index === 299 ? 2 : 1));
     };
-    expect(countRepository("example/repo", day, request, compared)).toMatchObject({ originalCommits: 300, existingMergeCommits: 1 });
+    expect(await countRepository("example/repo", day, request, compared)).toMatchObject({ originalCommits: 300, existingMergeCommits: 1 });
     expect(calls).toEqual(["example/repo base7...head7"]);
   });
 
-  test("still refuse a comparison that disagrees with the PR's count", () => {
+  test("still refuse a comparison that disagrees with the PR's count", async () => {
     const short: Compare = () => listed.slice(0, 299 - 50);
-    expect(() => countRepository("example/repo", day, request, short)).toThrow("incomplete commit list (249 of 300)");
+    await expect(countRepository("example/repo", day, request, short)).rejects.toThrow("incomplete commit list (249 of 300)");
   });
 
-  test("page GitHub's comparison until it has every commit or a page comes back empty", SPAWNS, () => {
+  test("page GitHub's comparison until it has every commit or a page comes back empty", SPAWNS, async () => {
     const bin = tempDir("compare");
     const pages = (total: number) => {
       for (const [index, [from, count]] of [
@@ -367,7 +384,7 @@ describe("pull requests over GitHub's 250-commit list", () => {
     const original = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${original}`;
     try {
-      expect(countRepository("example/repo", day, request)).toMatchObject({ originalCommits: 300, existingMergeCommits: 1 });
+      expect(await countRepository("example/repo", day, request)).toMatchObject({ originalCommits: 300, existingMergeCommits: 1 });
       expect(readFileSync(path.join(bin, "calls"), "utf8").trim().split("\n")).toEqual([
         "repos/example/repo/compare/base7...head7?per_page=100&page=1 --jq",
         "repos/example/repo/compare/base7...head7?per_page=100&page=2 --jq",
@@ -375,19 +392,19 @@ describe("pull requests over GitHub's 250-commit list", () => {
       // A total GitHub overstates still ends at the first empty page.
       pages(400);
       writeFileSync(path.join(bin, "calls"), "");
-      expect(countRepository("example/repo", day, request).originalCommits).toBe(300);
+      expect((await countRepository("example/repo", day, request)).originalCommits).toBe(300);
       expect(readFileSync(path.join(bin, "calls"), "utf8").trim().split("\n")).toHaveLength(3);
     } finally {
       process.env.PATH = original;
     }
   });
 
-  test("do not compare when a PR within the limit comes back short", () => {
+  test("do not compare when a PR within the limit comes back short", async () => {
     const never: Compare = () => {
       throw new Error("compared");
     };
     const small: Graphql = query =>
       query.includes("pullRequests(") ? prs([pr(1, "2026-11-05T12:00:00Z", 2)]) : { repository: { p1: { commits: commits([commit("a")], 2) } } };
-    expect(() => countRepository("example/repo", day, small, never)).toThrow("incomplete commit list (1 of 2)");
+    await expect(countRepository("example/repo", day, small, never)).rejects.toThrow("incomplete commit list (1 of 2)");
   });
 });
