@@ -24,6 +24,9 @@ cron_try_sync_clean_main "$workspace" "$BASE_PATH" || pull_rc=$?
 if [ "$pull_rc" -eq 3 ]; then
   echo "> Could not fast-forward $workspace; reporting from its current commit."
   echo
+elif [ "$pull_rc" -eq 4 ]; then
+  echo "> Could not refresh dependencies in $workspace after pulling; reporting with its existing install."
+  echo
 fi
 
 if ! bun_bin="$(cron_bun_bin_for "$workspace" 2>&1)"; then

@@ -22,17 +22,20 @@ export PATH="$BASE_PATH"
 cd "$workspace" || { echo "matrix space cleanup: $workspace not found"; exit 1; }
 
 cron_acquire_lock "$workspace" "matrix space cleanup" || exit 1
-trap cron_release_lock EXIT
+sync_log="$(mktemp "${TMPDIR:-/tmp}/matrix-space-sync-XXXXXX")"
+# shellcheck disable=SC2329
+cleanup() {
+  rm -f -- "$sync_log"
+  cron_release_lock
+}
+trap cleanup EXIT
 
 log_dir="$HOME/.hermes/logs/matrix-space-cleanup"
 mkdir -p "$log_dir"
 log="$log_dir/$(date +%Y-%m-%dT%H%M%S).txt"
 
 pull_rc=0
-cron_try_sync_clean_main "$workspace" "$BASE_PATH" "$log" || pull_rc=$?
-if [ "$pull_rc" -eq 3 ]; then
-  echo "WARN: could not fast-forward $workspace; continuing with current commit." >>"$log"
-fi
+cron_try_sync_clean_main "$workspace" "$BASE_PATH" "$sync_log" || pull_rc=$?
 
 if ! bun_bin="$(cron_bun_bin_for "$workspace" 2>&1)"; then
   echo "matrix space cleanup: $bun_bin"
@@ -56,7 +59,7 @@ if [ "$(date +%u)" -eq 7 ]; then
 fi
 
 status=0
-bun run --silent space --siblings --builds --min-age 8h ${extra[@]+"${extra[@]}"} --apply >>"$log" 2>&1 || status=$?
+bun run --silent space --siblings --builds --min-age 8h ${extra[@]+"${extra[@]}"} --apply >"$log" 2>&1 || status=$?
 
 cron_prune_logs "$log_dir" 30
 
@@ -65,6 +68,11 @@ head -n 1 "$log"
 grep -E '^[^ ].* (skipped|error)' "$log" | sed 's/^/  /' || true
 grep -E '^  FAILED ' "$log" || true
 grep -E '^(Totals|Free):' "$log" || true
+if [ "$pull_rc" -eq 3 ]; then
+  echo "WARN: could not fast-forward $workspace; cleaned using its current commit."
+elif [ "$pull_rc" -eq 4 ]; then
+  echo "WARN: could not refresh dependencies in $workspace after pulling; cleaned using its existing install."
+fi
 if [ "$status" -ne 0 ]; then
   echo "agent-tool space exited $status; last lines:"
   tail -n 15 "$log"

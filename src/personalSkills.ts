@@ -15,9 +15,17 @@ import { object } from "./packageJson";
  * expand `~`, so only an absolute path counts), `~/.claude`, then any other `~/.claude*`
  * directory holding `settings.json` or `.claude.json`, each once by real path, in that order.
  */
+function homeEntries(home: string): string[] {
+  try {
+    return readdirSync(home);
+  } catch {
+    return [];
+  }
+}
+
 export function claudeConfigDirs(home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const named = env.CLAUDE_CONFIG_DIR;
-  const others = readdirSync(home)
+  const others = homeEntries(home)
     .filter(name => name.startsWith(".claude") && name !== ".claude")
     .sort()
     .map(name => path.join(home, name))

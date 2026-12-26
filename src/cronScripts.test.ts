@@ -178,10 +178,23 @@ describe("matrix-health.sh", () => {
       gitIn(pusher, "push", "-q", "origin", "main");
       const targetHead = gitIn(pusher, "rev-parse", "HEAD");
 
-      const updated = run(root, "matrix-health.sh");
+      const updated = run(root, "matrix-health.sh", { STUB_FAIL: "install --frozen-lockfile=1" });
       expect(updated.status).toBe(0);
       expect(gitIn(root, "rev-parse", "HEAD")).toBe(targetHead);
-      expect(calls()).toEqual([`${root}|install --frozen-lockfile`, `${root}|run --silent sync`, `${root}|run --silent health --remote --markdown`]);
+      expect(updated.stdout).toContain("Could not refresh dependencies");
+
+      // Next run retries bun install even though HEAD is already current, then clears the pending marker.
+      const retried = run(root, "matrix-health.sh");
+      expect(retried.status).toBe(0);
+      expect(retried.stdout).toBe("HEALTH REPORT\n");
+      expect(calls()).toEqual([
+        `${root}|install --frozen-lockfile`,
+        `${root}|run --silent sync`,
+        `${root}|run --silent health --remote --markdown`,
+        `${root}|install --frozen-lockfile`,
+        `${root}|run --silent sync`,
+        `${root}|run --silent health --remote --markdown`,
+      ]);
 
       // Dirty workspace is never touched by self-pull, yet health still runs.
       writeFileSync(path.join(root, "local.tmp"), "wip\n");
@@ -193,7 +206,7 @@ describe("matrix-health.sh", () => {
   );
 
   test(
-    "serializes concurrent jobs via the workspace lock and reclaims stale locks from dead PIDs",
+    "serializes concurrent jobs via the workspace lock and reclaims dead-PID and aged pidless locks",
     async () => {
       const root = workspace("matrix-a");
       const lockDir = path.join(home, ".hermes", "locks");
@@ -209,10 +222,13 @@ describe("matrix-health.sh", () => {
           stdio: "ignore",
         },
       );
+      let lockName = "";
       try {
         const deadline = Date.now() + 5_000;
         while (!existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(25);
         expect(existsSync(readyFile)).toBe(true);
+        lockName = readdirSync(lockDir).find(name => name.endsWith(".lock")) ?? "";
+        expect(lockName).not.toBe("");
 
         const contended = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
         expect(contended.status).toBe(1);
@@ -222,10 +238,20 @@ describe("matrix-health.sh", () => {
         await new Promise(resolve => holder.once("close", resolve));
       }
 
-      // Now that holder is dead (killed with SIGKILL, leaving the lockdir behind), the next run reclaims it.
+      // Dead-PID lock is reclaimed automatically.
       const recovered = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
       expect(recovered.status).toBe(0);
       expect(recovered.stdout).toBe("HEALTH REPORT\n");
+      expect(readdirSync(lockDir)).toEqual([]);
+
+      // Aged pidless lock (simulating kill before writing pid or ENOSPC) is also reclaimed.
+      const orphanLock = path.join(lockDir, lockName);
+      mkdirSync(orphanLock, { recursive: true });
+      const threeMinutesAgo = Math.floor(Date.now() / 1000) - 180;
+      utimesSync(orphanLock, threeMinutesAgo, threeMinutesAgo);
+      const fromPidless = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+      expect(fromPidless.status).toBe(0);
+      expect(fromPidless.stdout).toBe("HEALTH REPORT\n");
       expect(readdirSync(lockDir)).toEqual([]);
     },
     SPAWNS,
@@ -248,8 +274,7 @@ describe("matrix-space-cleanup.sh", () => {
       }
       const weekday = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "3" });
       expect(weekday.status).toBe(0);
-      expect(weekday.stdout).toStartWith("Matrix nightly space cleanup\n");
-      expect(weekday.stdout).toContain("Totals: 1 GB\n");
+      expect(weekday.stdout.split("\n").slice(0, 2)).toEqual(["Matrix nightly space cleanup", "Totals: 1 GB"]);
       expect(logs("matrix-space-cleanup")).toHaveLength(30);
       expect(logs("matrix-space-cleanup")).not.toContain(path.join(reports, "2026-01-01T030000.txt"));
       const sunday = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "7" });

@@ -63,6 +63,11 @@ describe("runGh and runGhAsync", () => {
       });
       expect(asyncOut.trim()).toBe("ok");
       expect(asyncSleeps).toEqual([1000]);
+
+      withStubGh('if [ "$count" -lt 2 ]; then echo "HTTP 503 Service Unavailable" >&2; exit 1; fi\necho "VAR_A"', counter => {
+        expect(runGh(["variable", "list", "--repo", "a2f0/demo"], undefined, { sleep: () => {} }).trim()).toBe("VAR_A");
+        expect(readFileSync(counter, "utf8").trim()).toBe("2");
+      });
     },
     SPAWNS,
   );
@@ -77,6 +82,16 @@ describe("runGh and runGhAsync", () => {
 
       withStubGh('echo "HTTP 502 Bad Gateway" >&2; exit 1', counter => {
         expect(() => runGh(["api", "repos/a2f0/demo/issues", "-f", "title=hi"], undefined, { sleep: () => {} })).toThrow("HTTP 502");
+        expect(readFileSync(counter, "utf8").trim()).toBe("1");
+      });
+
+      withStubGh('echo "HTTP 502 Bad Gateway" >&2; exit 1', counter => {
+        expect(() => runGh(["api", "-XPOST", "repos/a2f0/demo/dispatches"], undefined, { sleep: () => {} })).toThrow("HTTP 502");
+        expect(readFileSync(counter, "utf8").trim()).toBe("1");
+      });
+
+      withStubGh('echo "HTTP 502 Bad Gateway" >&2; exit 1', counter => {
+        expect(() => runGh(["api", "repos/a2f0/demo/issues", "-ftitle=hi"], undefined, { sleep: () => {} })).toThrow("HTTP 502");
         expect(readFileSync(counter, "utf8").trim()).toBe("1");
       });
 

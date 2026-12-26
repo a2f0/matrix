@@ -618,10 +618,12 @@ describe("reviews backfill", () => {
       expect(fileErr.status).toBe(1);
       expect(fileErr.stderr).toContain("Source path is not a directory");
 
+      const emptyHome = path.join(root, "empty-home");
       const customClaude = path.join(root, "custom-claude");
+      mkdirSync(emptyHome, { recursive: true });
       mkdirSync(path.join(customClaude, "projects"), { recursive: true });
       const fromEnv = spawnSync(process.execPath, [SCRIPT, "--dry-run"], {
-        env: { ...process.env, HOME: path.join(root, "empty-home"), CLAUDE_CONFIG_DIR: customClaude, AGENT_TOOL_REVIEWS_DIR: ledgerDir },
+        env: { ...process.env, HOME: emptyHome, CLAUDE_CONFIG_DIR: customClaude, AGENT_TOOL_REVIEWS_DIR: ledgerDir },
         encoding: "utf8",
       });
       expect(fromEnv.status).toBe(0);

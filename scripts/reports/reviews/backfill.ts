@@ -29,10 +29,11 @@ const USAGE = `Usage: bun run reviews:backfill [--source DIR]... [--ledger DIR] 
        scripts/reports/reviewsBackfill.ts [same options]
 
 Scan local Claude transcript JSONL files (default: projects/ under
-CLAUDE_CONFIG_DIR, ~/.claude, and ~/.claude2, recursively including
-subagents/) for historical agent-tool review-receipt records and write
-immutable source="backfill" v1 events into the local review ledger without
-overwriting existing files or duplicating runs already recorded live.
+CLAUDE_CONFIG_DIR, ~/.claude, and any ~/.claude* directory holding
+settings.json or .claude.json, recursively including subagents/) for
+historical agent-tool review-receipt records and write immutable
+source="backfill" v1 events into the local review ledger without overwriting
+existing files or duplicating runs already recorded live.
 `;
 
 interface BackfillSummary {

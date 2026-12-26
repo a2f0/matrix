@@ -47,12 +47,18 @@ function explicitMethod(args: string[]): string | undefined {
     const arg = args[index]!;
     if (arg === "-X" || arg === "--method") return args[index + 1];
     if (arg.startsWith("--method=")) return arg.slice("--method=".length);
+    if (arg.startsWith("-X") && arg.length > 2) return arg.slice(2);
   }
   return undefined;
 }
 
+function isBodyArg(arg: string): boolean {
+  if (API_BODY_FLAGS.has(arg) || API_BODY_PREFIXES.some(prefix => arg.startsWith(prefix))) return true;
+  return arg.length > 2 && (arg.startsWith("-f") || arg.startsWith("-F"));
+}
+
 function hasApiBody(args: string[]): boolean {
-  return args.slice(1).some(arg => API_BODY_FLAGS.has(arg) || API_BODY_PREFIXES.some(prefix => arg.startsWith(prefix)));
+  return args.slice(1).some(isBodyArg);
 }
 
 function isReadOnlyApi(args: string[]): boolean {
@@ -68,7 +74,7 @@ function isReadOnlyGh(args: string[]): boolean {
   const [command, sub] = args;
   if (command === "api") return isReadOnlyApi(args);
   if (command === "repo") return sub === "view" || sub === "list";
-  if (command === "secret") return sub === "list";
+  if (command === "secret" || command === "variable") return sub === "list";
   return false;
 }
 

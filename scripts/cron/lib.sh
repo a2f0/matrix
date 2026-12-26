@@ -30,14 +30,61 @@ cron_bun_bin_for() {
   printf '%s\n' "$bin_dir"
 }
 
+cron_dir_older_than_minutes() {
+  local dir="$1"
+  local minutes="$2"
+  [ -d "$dir" ] && find "$dir" -maxdepth 0 -mmin "+$minutes" 2>/dev/null | grep -q .
+}
+
+cron_lock_is_stale() {
+  local lock_dir="$1"
+  local holder_pid=""
+  [ -r "$lock_dir/pid" ] && holder_pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+  case "$holder_pid" in
+    ""|*[!0-9]*)
+      # A lock without a numeric PID (killed before writing pid or ENOSPC) is
+      # only reclaimed once old enough that a concurrent winner is not still writing it.
+      cron_dir_older_than_minutes "$lock_dir" 1
+      return $?
+      ;;
+    *)
+      if ps -p "$holder_pid" >/dev/null 2>&1; then
+        return 1
+      fi
+      return 0
+      ;;
+  esac
+}
+
+# Reclaim a stale lockdir under a secondary lock so two waiters cannot race
+# and delete a fresh lock acquired by a third process.
+cron_try_reclaim_stale_lock() {
+  local lock_dir="$1"
+  local reclaim="${lock_dir}.reclaim"
+  if cron_dir_older_than_minutes "$reclaim" 1; then
+    rmdir "$reclaim" 2>/dev/null || true
+  fi
+  if ! mkdir "$reclaim" 2>/dev/null; then
+    return 1
+  fi
+  local reclaimed=1
+  if [ -d "$lock_dir" ] && cron_lock_is_stale "$lock_dir"; then
+    rm -rf -- "$lock_dir"
+    reclaimed=0
+  fi
+  rmdir "$reclaim" 2>/dev/null || true
+  return "$reclaimed"
+}
+
 # Acquire a workspace-scoped atomic lockdir so concurrent Hermes cron jobs
 # (including --grace-minutes catch-up bursts after wake) serialize cleanly.
+# Default wait is 3600s, exceeding tearleads-metrics-nightly's 40m probe window.
 cron_acquire_lock() {
   local workspace="$1"
   local job_name="$2"
   local error_log="${3:-}"
   local lock_root="${MATRIX_CRON_LOCK_DIR:-$HOME/.hermes/locks}"
-  local wait_limit="${MATRIX_CRON_LOCK_WAIT:-600}"
+  local wait_limit="${MATRIX_CRON_LOCK_WAIT:-3600}"
   local poll="${MATRIX_CRON_LOCK_POLL:-2}"
 
   mkdir -p "$lock_root"
@@ -64,27 +111,17 @@ cron_acquire_lock() {
     [ -r "$CRON_LOCK_DIR/pid" ] && holder_pid="$(cat "$CRON_LOCK_DIR/pid" 2>/dev/null || true)"
     [ -r "$CRON_LOCK_DIR/job" ] && holder_job="$(cat "$CRON_LOCK_DIR/job" 2>/dev/null || true)"
 
-    if [ -z "$holder_pid" ] && [ "$pid_grace" -eq 0 ]; then
+    if [ -z "$holder_pid" ] && [ "$pid_grace" -eq 0 ] && ! cron_dir_older_than_minutes "$CRON_LOCK_DIR" 1; then
       # Give a concurrent winner a moment to write its pid file.
       pid_grace=1
       sleep 1
       continue
     fi
 
-    case "$holder_pid" in
-      ""|*[!0-9]*)
-        ;;
-      *)
-        if ! ps -p "$holder_pid" >/dev/null 2>&1; then
-          local stale="${CRON_LOCK_DIR}.stale.$$"
-          if mv "$CRON_LOCK_DIR" "$stale" 2>/dev/null; then
-            rm -rf -- "$stale"
-            pid_grace=0
-            continue
-          fi
-        fi
-        ;;
-    esac
+    if cron_lock_is_stale "$CRON_LOCK_DIR" && cron_try_reclaim_stale_lock "$CRON_LOCK_DIR"; then
+      pid_grace=0
+      continue
+    fi
 
     if [ "$waited" -ge "$wait_limit" ]; then
       local msg="$job_name: timed out after ${wait_limit}s waiting for workspace lock held by '$holder_job' (pid ${holder_pid:-unknown}) at $CRON_LOCK_DIR"
@@ -129,9 +166,12 @@ cron_prune_logs() {
   done < <(ls -1t "$log_dir"/*.txt 2>/dev/null || true)
 }
 
-# Fast-forward a clean checkout on `main` and refresh dependencies only when
-# HEAD moves. Returns 0 on success (updated or already current), 2 if not a
-# clean `main` checkout (untouched), or 3 if pull/install fails.
+# Fast-forward a clean checkout on `main` and refresh dependencies when HEAD
+# moves or an earlier install did not finish. Returns:
+#   0 = up to date or updated cleanly
+#   2 = not a clean `main` checkout (untouched)
+#   3 = git pull --ff-only failed
+#   4 = pinned bun lookup or bun install --frozen-lockfile failed
 cron_try_sync_clean_main() {
   local repo="$1"
   local base_path="$2"
@@ -159,16 +199,19 @@ cron_try_sync_clean_main() {
     fi
   fi
   after="$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)"
-  if [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ]; then
+  local pending="$repo/.git/matrix-cron-install-pending"
+  if [ -n "$before" ] && [ -n "$after" ] && { [ "$before" != "$after" ] || [ -f "$pending" ]; }; then
+    : >"$pending"
     local bun_bin
     if ! bun_bin="$(cron_bun_bin_for "$repo" "$log_file")"; then
-      return 3
+      return 4
     fi
     if [ -n "$log_file" ]; then
-      (cd "$repo" && PATH="$bun_bin:$base_path" bun install --frozen-lockfile >>"$log_file" 2>&1) || return 3
+      (cd "$repo" && PATH="$bun_bin:$base_path" bun install --frozen-lockfile >>"$log_file" 2>&1) || return 4
     else
-      (cd "$repo" && PATH="$bun_bin:$base_path" bun install --frozen-lockfile >/dev/null 2>&1) || return 3
+      (cd "$repo" && PATH="$bun_bin:$base_path" bun install --frozen-lockfile >/dev/null 2>&1) || return 4
     fi
+    rm -f -- "$pending"
   fi
   return 0
 }

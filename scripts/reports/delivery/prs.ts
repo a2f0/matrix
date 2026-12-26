@@ -19,24 +19,9 @@ export type GraphqlRunner = (query: string) => unknown;
 /** GitHub times out (HTTP 502) computing additions and deletions for 100 pull requests at once. */
 const PAGE_SIZE = 50;
 const MAX_PAGES = 1000;
-const ATTEMPTS = 3;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** A gh failure worth retrying: a GitHub server error or a timeout, never an auth or not-found error. */
-const TRANSIENT = /HTTP 5\d\d|timed? ?out|timeout/i;
-
-/** Run gh, retrying a transient failure, since GitHub's GraphQL API answers a slow query with a 502. */
-export function ghWithRetry(args: string[], gh: (args: string[]) => string = runGh, sleep: (ms: number) => void = Bun.sleepSync, attempt = 1): string {
-  try {
-    return gh(args);
-  } catch (error) {
-    if (attempt >= ATTEMPTS || !TRANSIENT.test(error instanceof Error ? error.message : String(error))) throw error;
-    sleep(2_000 * attempt);
-    return ghWithRetry(args, gh, sleep, attempt + 1);
-  }
 }
 
 function defaultGraphql(query: string): unknown {
