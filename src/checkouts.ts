@@ -156,27 +156,7 @@ function finishSync(directory: string, base: { repo: string; path: string }): Sy
  * branch when that branch is checked out and clean. Anything else is reported,
  * never reset, stashed, or replaced.
  */
-export function syncRepo(root: string, repo: string, url: string): SyncResult {
-  const directory = checkoutPath(root, repo);
-  const base = { repo, path: path.relative(root, directory) };
-  try {
-    rejectSymlinks(root, directory);
-    if (!existsSync(directory)) {
-      mkdirSync(path.dirname(directory), { recursive: true });
-      gitOutput(root, ["clone", "--quiet", "--origin", "origin", url, directory]);
-      return { ...base, action: "cloned", ...snapshot(directory) };
-    }
-    verifyCheckout(directory, repo, url);
-    gitOutput(directory, FETCH_ARGS);
-    gitOutput(directory, ["remote", "set-head", "origin", "--auto"]);
-    return finishSync(directory, base);
-  } catch (error) {
-    return { ...base, action: "error", reason: errorMessage(error) };
-  }
-}
-
-/** Async variant of `syncRepo` that runs network clone/fetch calls without blocking other checkouts. */
-export async function syncRepoAsync(root: string, repo: string, url: string): Promise<SyncResult> {
+export async function syncRepo(root: string, repo: string, url: string): Promise<SyncResult> {
   const directory = checkoutPath(root, repo);
   const base = { repo, path: path.relative(root, directory) };
   try {

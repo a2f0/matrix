@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { type AgentToolTeardown, isAgentToolTeardown, teardownAll } from "./teardown";
 
-test("reports a failed inspection's message, whatever was thrown", () => {
+test("reports a failed inspection's message, whatever was thrown", async () => {
   const thrown: unknown[] = [new Error("agent-tool teardown could not run: ENOENT"), "spawn failed"];
-  const result = teardownAll(
+  const result = await teardownAll(
     [
       { repo: "a2f0/one", path: "/one" },
       { repo: "a2f0/two", path: "/two" },
@@ -17,7 +17,7 @@ test("reports a failed inspection's message, whatever was thrown", () => {
   expect(result.repos.map(item => item.problems)).toEqual([["agent-tool teardown could not run: ENOENT"], ["spawn failed"]]);
 });
 
-test("lists the session's background shells once, without failing teardown", () => {
+test("lists the session's background shells once, without failing teardown", async () => {
   const base = { ok: true, leftover: [], kept: [], stopped: [], untracked: [], worktrees: [], unavailable: [], skipped: [] };
   const shells = [
     { pid: 42, ageSeconds: 7_530, shell: "zsh", chars: 900 },
@@ -33,30 +33,43 @@ test("lists the session's background shells once, without failing teardown", () 
     },
   ];
   const targets = ["one", "two", "three"].map(name => ({ repo: `a2f0/${name}`, path: `/${name}` }));
-  const result = teardownAll(targets, () => reports.shift()!(), false);
+  const result = await teardownAll(targets, () => reports.shift()!(), false);
   expect(result.ok).toBe(false);
   expect(result.repos.map(item => item.ok)).toEqual([true, true, false]);
   expect(result.sessionShells).toEqual(["pid 7 bash, running 1m"]);
   expect(result.notes).toEqual([]);
-  const ordered = teardownAll([targets[0]!], () => ({ ...base, sessionShells: [...shells].reverse(), notes: [] }), false);
+  const ordered = await teardownAll([targets[0]!], () => ({ ...base, sessionShells: [...shells].reverse(), notes: [] }), false);
   expect(ordered.sessionShells).toEqual(["pid 7 bash, running 1m", "pid 42 zsh, running 2h 5m"]);
+  // An earlier slow inspection finishing last must not overwrite a higher-indexed newer snapshot.
+  const outOfOrder = await teardownAll(
+    targets.slice(0, 2),
+    async targetPath => {
+      if (targetPath === "/one") {
+        await Bun.sleep(25);
+        return { ...base, sessionShells: shells, notes: [] };
+      }
+      return { ...base, sessionShells: [shells[1]!], notes: [] };
+    },
+    false,
+  );
+  expect(outOfOrder.sessionShells).toEqual(["pid 7 bash, running 1m"]);
   // A report that fails to summarize is a failed inspection and leaves the snapshot alone.
   const malformed = [
     () => ({ ...base, sessionShells: shells, notes: [] }),
     () => ({ ...base, worktrees: [null], sessionShells: [], notes: [] }) as unknown as AgentToolTeardown,
   ];
-  const kept = teardownAll(targets.slice(0, 2), () => malformed.shift()!(), false);
+  const kept = await teardownAll(targets.slice(0, 2), () => malformed.shift()!(), false);
   expect(kept.repos.map(item => item.ok)).toEqual([true, false]);
   expect(kept.sessionShells).toEqual(["pid 7 bash, running 1m", "pid 42 zsh, running 2h 5m"]);
   // An agent-tool older than 0.1.65 reports neither field, and with no successful inspection
   // nothing is known; each says so, since an empty list would read as no shells.
-  expect(teardownAll([targets[0]!], () => base, false)).toMatchObject({
+  expect(await teardownAll([targets[0]!], () => base, false)).toMatchObject({
     ok: true,
     sessionShells: [],
     notes: ["this agent-tool reports no session shells (0.1.65 or later does)"],
   });
-  expect(teardownAll([], () => base, false).notes).toEqual(["no inspection succeeded, so this session's background shells are unknown"]);
-  const failed = teardownAll(
+  expect((await teardownAll([], () => base, false)).notes).toEqual(["no inspection succeeded, so this session's background shells are unknown"]);
+  const failed = await teardownAll(
     [targets[0]!],
     () => {
       throw new Error("spawn failed");
@@ -64,7 +77,7 @@ test("lists the session's background shells once, without failing teardown", () 
     false,
   );
   expect(failed.notes).toEqual(["no inspection succeeded, so this session's background shells are unknown"]);
-  const missing = teardownAll([targets[0]!], () => ({ ...base, sessionShells: [], notes: ["no agent harness found"] }), false);
+  const missing = await teardownAll([targets[0]!], () => ({ ...base, sessionShells: [], notes: ["no agent harness found"] }), false);
   expect(missing.notes).toEqual(["no agent harness found"]);
 });
 

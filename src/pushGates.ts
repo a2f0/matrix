@@ -1,5 +1,5 @@
 import path from "node:path";
-import { type Gh, type GhAsync, runGh, runGhAsync } from "./gh";
+import { type GhAsync, runGhAsync } from "./gh";
 import { object } from "./packageJson";
 
 /**
@@ -869,23 +869,11 @@ function strictFromResponses(protectionJson: string | undefined, rulesJson: stri
  * merging: classic protection's strict status checks, and each active
  * ruleset rule with a strict required-status-check policy.
  */
-export function strictFreshness(repo: string, branch: string, gh: Gh = runGh): string[] {
-  const encoded = encodeURIComponent(branch);
-  let protection: string | undefined;
-  try {
-    protection = gh(["api", `repos/${repo}/branches/${encoded}/protection`]);
-  } catch (error) {
-    // gh exits 1 with "Branch not protected" (HTTP 404) when no classic rule exists.
-    if (!NOT_PROTECTED.test((error as Error).message)) throw error;
-  }
-  return strictFromResponses(protection, gh(["api", `repos/${repo}/rules/branches/${encoded}`]));
-}
-
-/** Async variant of `strictFreshness`, querying classic protection and rulesets concurrently. */
-export async function strictFreshnessAsync(repo: string, branch: string, gh: GhAsync = runGhAsync): Promise<string[]> {
+export async function strictFreshness(repo: string, branch: string, gh: GhAsync = runGhAsync): Promise<string[]> {
   const encoded = encodeURIComponent(branch);
   const [protection, rules] = await Promise.all([
     gh(["api", `repos/${repo}/branches/${encoded}/protection`]).catch((error: unknown) => {
+      // gh exits 1 with "Branch not protected" (HTTP 404) when no classic rule exists.
       if (NOT_PROTECTED.test((error as Error).message)) return undefined;
       throw error;
     }),

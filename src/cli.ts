@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, statfsSync, writeSync } from "node:fs";
 import path from "node:path";
-import { createLimiter, execAsync, FLEET_CONCURRENCY, type Limiter, type MaybePromise, mapConcurrent } from "./async";
+import { BRANCH_APPLY_CONCURRENCY, createLimiter, execAsync, FLEET_CONCURRENCY, type Limiter, type MaybePromise, mapConcurrent } from "./async";
 import { type AuditContext, audit, needsAgentToolRegistry, needsPushGateCheck, type Rule, registryReleasesAsync, selectRules } from "./audit";
 import { type Checkout, openCheckout } from "./auditCheckout";
 import { parsePruneReport, type RemoteBranches, readPruneRun, summarizePrune } from "./branches";
-import { agentToolInstall, type CheckoutStatus, checkoutStatus, staleInstalls, syncRepoAsync, unmanagedCheckouts } from "./checkouts";
+import { agentToolInstall, type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts } from "./checkouts";
 import { byName, listOwnerReposAsync, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
 import { type GitTransport, inspectGitTransport } from "./gitTransport";
@@ -14,13 +14,13 @@ import { checkoutPath, cloneUrl, loadManifest, type Manifest, parseManifest, sav
 import { count, parseOptions } from "./options";
 import { AGENT_TOOL, object, records } from "./packageJson";
 import { managedSkillNames, shadowingSkills } from "./personalSkills";
-import { type PushGateResult, strictFreshnessAsync } from "./pushGates";
+import { type PushGateResult, strictFreshness } from "./pushGates";
 import { inspectReviewSync, type ReviewSyncHealth } from "./reviewSync";
 import { deployAll, secretsRoot } from "./secrets";
 import { listSweeps } from "./sweepLedger";
 import { knownCauses, recordResolution, retro } from "./sweepRetro";
 import { markdownReport, parseUpdate, recordEntry, startSweep, sweepReport } from "./sweeps";
-import { type AgentToolTeardown, isAgentToolTeardown, teardownAllAsync } from "./teardown";
+import { type AgentToolTeardown, isAgentToolTeardown, teardownAll } from "./teardown";
 import { errorMessage } from "./text";
 
 export const ROOT = path.resolve(import.meta.dir, "..");
@@ -289,7 +289,7 @@ const SERVICES: Services = {
   listOwnerRepos: listOwnerReposAsync,
   registryReleases: registryReleasesAsync,
   pushGate,
-  strictFreshness: (repo, branch) => strictFreshnessAsync(repo, branch),
+  strictFreshness: (repo, branch) => strictFreshness(repo, branch),
   baseHealth,
   diskSpace,
   teardown,
@@ -540,7 +540,7 @@ const COMMANDS = new Map<string, Handler>([
     async (args, { root, manifest, services, output }) => {
       const repos = selectRepos(manifest, parseOptions(args, {}, "sync").positional);
       const results = await mapConcurrent(repos, FLEET_CONCURRENCY, async repo => {
-        const result = await syncRepoAsync(root, repo, cloneUrl(repo, manifest.protocol));
+        const result = await syncRepo(root, repo, cloneUrl(repo, manifest.protocol));
         services.warn(`${repo}: ${result.action}${result.reason ? ` (${result.reason})` : ""}\n`);
         return result;
       });
@@ -618,7 +618,7 @@ const COMMANDS = new Map<string, Handler>([
       const limiter = createLimiter(FLEET_CONCURRENCY);
       const [auditData, running, screenshots, discovery, defaultBranches, branches] = await Promise.all([
         preloadAudit(root, manifest.repos, rules, statusOf, services, limiter),
-        teardownAllAsync(targets, directory => limiter.run(() => services.teardown(root, directory, false)), false, targets.length || 1),
+        teardownAll(targets, directory => limiter.run(() => services.teardown(root, directory, false)), false, targets.length || 1),
         limiter.run(() => services.screenshotLinks(root)),
         remote ? limiter.run(async () => planDiscovery(manifest, await services.listOwnerRepos(manifest.discover))) : Promise.resolve(undefined),
         remote
@@ -627,7 +627,10 @@ const COMMANDS = new Map<string, Handler>([
             )
           : Promise.resolve(undefined),
         remote ? Promise.all(targets.map(target => limiter.run(() => remoteBranches(services, root, target)))) : Promise.resolve(undefined),
-      ]);
+      ]).catch(error => {
+        limiter.cancel();
+        throw error;
+      });
       const health = assessHealth({
         statuses,
         workspaceAgentTool: agentToolInstall(root),
@@ -667,7 +670,7 @@ const COMMANDS = new Map<string, Handler>([
     "teardown",
     async (args, { root, manifest, services, output }) => {
       const { positional, booleans } = parseOptions(args, { apply: "boolean" }, "teardown");
-      const result = await teardownAllAsync(
+      const result = await teardownAll(
         workspaceTargets(root, manifest, positional),
         (directory, apply) => services.teardown(root, directory, apply),
         booleans.has("apply"),
@@ -683,7 +686,7 @@ const COMMANDS = new Map<string, Handler>([
       const targets = workspaceTargets(root, manifest, positional);
       usage(targets.length > 0, "None of the named checkouts is present; run matrix sync first.");
       const apply = booleans.has("apply");
-      const repos = await mapConcurrent(targets, apply ? 4 : FLEET_CONCURRENCY, async target => {
+      const repos = await mapConcurrent(targets, apply ? BRANCH_APPLY_CONCURRENCY : FLEET_CONCURRENCY, async target => {
         try {
           return summarizePrune(target.repo, await services.branchPrune(root, target.path, apply), apply);
         } catch (error) {

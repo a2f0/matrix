@@ -59,7 +59,7 @@ function globRegExp(pattern: string, pathname: boolean, icase: boolean): RegExp 
     regex += token.fragment;
     index += token.advance;
   }
-  regex += pathname ? "$" : "(?:/.*)?$";
+  regex += "$";
   return new RegExp(regex, icase ? "i" : "");
 }
 
@@ -110,11 +110,7 @@ function parsePathspec(spec: string): ParsedPathspec | undefined {
   if (!magic) return undefined;
   const { exclude, literal, glob, icase, pattern } = magic;
   if (!literal && /[[\\]/.test(pattern)) return undefined;
-  if (literal) {
-    const target = icase ? pattern.toLowerCase() : pattern;
-    return { exclude, match: file => (icase ? file.toLowerCase() === target : file === target) };
-  }
-  if (!glob && !/[*?]/.test(pattern)) return { exclude, match: prefixMatcher(pattern, icase) };
+  if (literal || (!glob && !/[*?]/.test(pattern))) return { exclude, match: prefixMatcher(pattern, icase) };
   const regex = globRegExp(pattern, glob, icase);
   return { exclude, match: file => regex.test(file) };
 }

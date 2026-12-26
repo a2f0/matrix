@@ -31,7 +31,7 @@ describe("async concurrency helpers", () => {
     expect(started.length).toBeLessThanOrEqual(2);
   });
 
-  test("createLimiter caps concurrent runs across independent callers", async () => {
+  test("createLimiter caps concurrent runs across independent callers and cancels queued work", async () => {
     const limiter = createLimiter(2);
     let active = 0;
     let peak = 0;
@@ -49,9 +49,24 @@ describe("async concurrency helpers", () => {
     );
     expect(peak).toBe(2);
     expect(order).toHaveLength(5);
+
+    const cancelling = createLimiter(1);
+    const ran: number[] = [];
+    const first = cancelling.run(async () => {
+      ran.push(1);
+      await Bun.sleep(25);
+    });
+    const queued = cancelling.run(() => {
+      ran.push(2);
+    });
+    cancelling.cancel();
+    await expect(queued).rejects.toThrow("cancelled");
+    await first;
+    await expect(cancelling.run(() => ran.push(3))).rejects.toThrow("cancelled");
+    expect(ran).toEqual([1]);
   });
 
-  test("execAsync captures output, spawn errors, and timeouts", async () => {
+  test("execAsync captures output, spawn errors, and timeouts even with grandchild pipes", async () => {
     const ok = await execAsync(process.execPath, ["-e", 'console.log("hello"); console.error("warn");']);
     expect(ok).toMatchObject({ status: 0, signal: null, stdout: "hello\n", stderr: "warn\n" });
 
@@ -59,7 +74,9 @@ describe("async concurrency helpers", () => {
     expect(missing.error).toBeInstanceOf(Error);
     expect(missing.status).toBeNull();
 
-    const slow = await execAsync(process.execPath, ["-e", "await Bun.sleep(5000);"], { timeout: 50 });
+    const started = performance.now();
+    const slow = await execAsync("sh", ["-c", "sleep 5 & wait"], { timeout: 60 });
+    expect(performance.now() - started).toBeLessThan(1_500);
     expect(slow.status).toBeNull();
     expect((slow.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
   });

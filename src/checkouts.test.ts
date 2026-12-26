@@ -20,11 +20,11 @@ function publish(content: string): string {
   return head;
 }
 
-function withEnv<T>(values: Record<string, string>, action: () => T): T {
+async function withEnv<T>(values: Record<string, string>, action: () => Promise<T> | T): Promise<T> {
   const saved = Object.entries(values).map(([key]) => [key, process.env[key]] as const);
   Object.assign(process.env, values);
   try {
-    return action();
+    return await action();
   } finally {
     for (const [key, value] of saved)
       if (value === undefined) delete process.env[key];
@@ -48,78 +48,78 @@ function setup(branch: string): void {
 describe("syncRepo", () => {
   beforeEach(() => setup("main"));
 
-  test("clones a missing checkout, then reports it current", () => {
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "cloned", path: "checkouts/demo", branch: "main", defaultBranch: "main" });
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "current" });
+  test("clones a missing checkout, then reports it current", async () => {
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "cloned", path: "checkouts/demo", branch: "main", defaultBranch: "main" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "current" });
   });
 
-  test("fast-forwards a clean default branch", () => {
-    syncRepo(root, REPO, remote);
+  test("fast-forwards a clean default branch", async () => {
+    await syncRepo(root, REPO, remote);
     const head = publish("two\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "updated", head });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "updated", head });
     expect(readFileSync(path.join(checkout, "README.md"), "utf8")).toBe("two\n");
   });
 
-  test("fetches but preserves dirty checkouts and feature branches", () => {
-    syncRepo(root, REPO, remote);
+  test("fetches but preserves dirty checkouts and feature branches", async () => {
+    await syncRepo(root, REPO, remote);
     writeFileSync(path.join(checkout, "notes.txt"), "keep me\n");
     let head = publish("two\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "uncommitted changes" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "uncommitted changes" });
     expect(gitIn(checkout, "rev-parse", "origin/main")).toBe(head);
     expect(readFileSync(path.join(checkout, "notes.txt"), "utf8")).toBe("keep me\n");
 
     rmSync(path.join(checkout, "notes.txt"));
     gitIn(checkout, "switch", "-q", "-c", "sweep/topic");
     head = publish("three\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "on branch sweep/topic" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "on branch sweep/topic" });
     expect(gitIn(checkout, "rev-parse", "origin/main")).toBe(head);
   });
 
-  test("never replaces local default-branch commits", () => {
-    syncRepo(root, REPO, remote);
+  test("never replaces local default-branch commits", async () => {
+    await syncRepo(root, REPO, remote);
     const local = commit(checkout, "local.txt", "local\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "local main has unpushed commits" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "local main has unpushed commits" });
     publish("two\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "local main has diverged from origin" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "local main has diverged from origin" });
     expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(local);
   });
 
-  test("rejects checkouts that are not the managed repository", () => {
+  test("rejects checkouts that are not the managed repository", async () => {
     mkdirSync(checkout, { recursive: true });
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "error", reason: "not a separate Git checkout" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "error", reason: "not a separate Git checkout" });
     rmSync(checkout, { recursive: true });
-    syncRepo(root, REPO, remote);
+    await syncRepo(root, REPO, remote);
     gitIn(checkout, "remote", "set-url", "origin", "git@github.com:a2f0/other.git");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "error", reason: "origin is a2f0/other, expected a2f0/demo" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "error", reason: "origin is a2f0/other, expected a2f0/demo" });
   });
 
-  test("never reports credentials embedded in a mismatched origin", () => {
-    syncRepo(root, REPO, remote);
+  test("never reports credentials embedded in a mismatched origin", async () => {
+    await syncRepo(root, REPO, remote);
     gitIn(checkout, "remote", "set-url", "origin", "https://user:secret@github.com/a2f0/other.git");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ reason: "origin is a2f0/other, expected a2f0/demo" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ reason: "origin is a2f0/other, expected a2f0/demo" });
     gitIn(checkout, "remote", "set-url", "origin", "https://user:secret@example.com/demo.git");
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ error: "origin is https://example.com/demo.git, expected a2f0/demo" });
     gitIn(checkout, "remote", "set-url", "origin", "https://github.com/a2f0/other.git?access_token=secret#secret");
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ error: "origin is https://github.com/a2f0/other.git, expected a2f0/demo" });
   });
 
-  test("refuses to overwrite ignored local files that upstream starts tracking", () => {
+  test("refuses to overwrite ignored local files that upstream starts tracking", async () => {
     commit(seed, ".gitignore", "local.env\n");
     gitIn(seed, "push", "-q", remote, "HEAD");
-    syncRepo(root, REPO, remote);
+    await syncRepo(root, REPO, remote);
     writeFileSync(path.join(checkout, "local.env"), "secret\n");
     const head = gitIn(checkout, "rev-parse", "HEAD");
     writeFileSync(path.join(seed, "local.env"), "upstream\n");
     gitIn(seed, "add", "-f", "local.env");
     gitIn(seed, "commit", "-q", "-m", "track local.env");
     gitIn(seed, "push", "-q", remote, "HEAD");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "error" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "error" });
     expect(readFileSync(path.join(checkout, "local.env"), "utf8")).toBe("secret\n");
     expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(head);
   });
 
-  test("runs no checkout hooks or fsmonitor that plain Git would run", () => {
-    syncRepo(root, REPO, remote);
+  test("runs no checkout hooks or fsmonitor that plain Git would run", async () => {
+    await syncRepo(root, REPO, remote);
     const marker = path.join(temporary, "ran.log");
     mkdirSync(path.join(checkout, ".git", "hooks"), { recursive: true });
     writeFileSync(path.join(checkout, ".git", "hooks", "post-merge"), `#!/bin/sh\necho post-merge >> "${marker}"\n`, { mode: 0o755 });
@@ -127,7 +127,7 @@ describe("syncRepo", () => {
     writeFileSync(fsmonitor, `#!/bin/sh\necho fsmonitor >> "${marker}"\nexit 1\n`, { mode: 0o755 });
     gitIn(checkout, "config", "core.fsmonitor", fsmonitor);
     publish("two\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "updated" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "updated" });
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ ready: true });
     expect(existsSync(marker)).toBe(false);
 
@@ -139,7 +139,7 @@ describe("syncRepo", () => {
     expect(readFileSync(marker, "utf8")).toContain("fsmonitor");
   });
 
-  test("refuses symlinked checkouts that could reach clones outside the workspace", () => {
+  test("refuses symlinked checkouts that could reach clones outside the workspace", async () => {
     const external = path.join(temporary, "external");
     gitIn(temporary, "clone", "-q", remote, external);
     const head = gitIn(external, "rev-parse", "HEAD");
@@ -148,22 +148,25 @@ describe("syncRepo", () => {
 
     mkdirSync(path.join(root, "checkouts"));
     symlinkSync(external, checkout);
-    expect(syncRepo(root, REPO, remote)).toMatchObject(refused);
+    expect(await syncRepo(root, REPO, remote)).toMatchObject(refused);
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ present: true, ready: false, error: refused.reason });
     rmSync(checkout);
     symlinkSync(path.join(temporary, "missing"), checkout);
-    expect(syncRepo(root, REPO, remote)).toMatchObject(refused);
+    expect(await syncRepo(root, REPO, remote)).toMatchObject(refused);
     rmSync(checkout);
 
     rmSync(path.join(root, "checkouts"), { recursive: true });
     mkdirSync(path.join(temporary, "elsewhere"));
     symlinkSync(external, path.join(temporary, "elsewhere", "demo"));
     symlinkSync(path.join(temporary, "elsewhere"), path.join(root, "checkouts"));
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "error", reason: "checkouts is a symlink; checkouts must be clones inside the workspace" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({
+      action: "error",
+      reason: "checkouts is a symlink; checkouts must be clones inside the workspace",
+    });
     expect(gitIn(external, "rev-parse", "HEAD")).toBe(head);
   });
 
-  test("refuses worktrees and linked Git directories of clones outside the workspace", () => {
+  test("refuses worktrees and linked Git directories of clones outside the workspace", async () => {
     const external = path.join(temporary, "external");
     gitIn(temporary, "clone", "-q", remote, external);
     const head = gitIn(external, "rev-parse", "HEAD");
@@ -171,46 +174,46 @@ describe("syncRepo", () => {
     const refused = { action: "error", reason: "not a standalone clone with its own .git directory" };
 
     gitIn(external, "worktree", "add", "-q", "--detach", checkout);
-    expect(syncRepo(root, REPO, remote)).toMatchObject(refused);
+    expect(await syncRepo(root, REPO, remote)).toMatchObject(refused);
     gitIn(external, "worktree", "remove", "--force", checkout);
 
     mkdirSync(checkout, { recursive: true });
     symlinkSync(path.join(external, ".git"), path.join(checkout, ".git"));
-    expect(syncRepo(root, REPO, remote)).toMatchObject(refused);
+    expect(await syncRepo(root, REPO, remote)).toMatchObject(refused);
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ ready: false, error: refused.reason });
     expect(gitIn(external, "rev-parse", "main")).toBe(head);
     expect(gitIn(external, "rev-parse", "origin/main")).toBe(head);
   });
 
-  test("names the remote origin regardless of clone.defaultRemoteName", () => {
+  test("names the remote origin regardless of clone.defaultRemoteName", async () => {
     const config = path.join(temporary, "gitconfig");
     writeFileSync(config, "[clone]\n\tdefaultRemoteName = upstream\n");
-    expect(withEnv({ GIT_CONFIG_GLOBAL: config }, () => syncRepo(root, REPO, remote))).toMatchObject({ action: "cloned", defaultBranch: "main" });
+    expect(await withEnv({ GIT_CONFIG_GLOBAL: config }, () => syncRepo(root, REPO, remote))).toMatchObject({ action: "cloned", defaultBranch: "main" });
     expect(gitIn(checkout, "remote")).toBe("origin");
   });
 
-  test("fetches only into remote-tracking refs whatever refspec is configured", () => {
-    syncRepo(root, REPO, remote);
+  test("fetches only into remote-tracking refs whatever refspec is configured", async () => {
+    await syncRepo(root, REPO, remote);
     const local = commit(checkout, "local.txt", "local\n");
     gitIn(checkout, "switch", "-q", "-c", "sweep/topic");
     gitIn(checkout, "config", "remote.origin.fetch", "+refs/heads/main:refs/heads/main");
     const head = publish("two\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "on branch sweep/topic" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "on branch sweep/topic" });
     expect(gitIn(checkout, "rev-parse", "main")).toBe(local);
     expect(gitIn(checkout, "rev-parse", "origin/main")).toBe(head);
   });
 
-  test("keeps local-only tags when fetch.pruneTags is configured", () => {
-    syncRepo(root, REPO, remote);
+  test("keeps local-only tags when fetch.pruneTags is configured", async () => {
+    await syncRepo(root, REPO, remote);
     gitIn(checkout, "config", "fetch.pruneTags", "true");
     gitIn(checkout, "tag", "local-only");
     publish("two\n");
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "updated" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "updated" });
     expect(gitIn(checkout, "tag", "--list", "local-only")).toBe("local-only");
   });
 
-  test("ignores inherited Git repository variables such as those set inside hooks", () => {
-    syncRepo(root, REPO, remote);
+  test("ignores inherited Git repository variables such as those set inside hooks", async () => {
+    await syncRepo(root, REPO, remote);
     const external = path.join(temporary, "external");
     gitIn(temporary, "clone", "-q", remote, external);
     const before = gitIn(external, "rev-parse", "origin/main");
@@ -221,21 +224,21 @@ describe("syncRepo", () => {
       GIT_INDEX_FILE: path.join(temporary, "index"),
       GIT_OBJECT_DIRECTORY: path.join(external, ".git", "objects"),
     };
-    expect(withEnv(inherited, () => syncRepo(root, REPO, remote))).toMatchObject({ action: "updated", head });
-    expect(withEnv(inherited, () => checkoutStatus(root, REPO, remote))).toMatchObject({ ready: true });
+    expect(await withEnv(inherited, () => syncRepo(root, REPO, remote))).toMatchObject({ action: "updated", head });
+    expect(await withEnv(inherited, () => checkoutStatus(root, REPO, remote))).toMatchObject({ ready: true });
     expect(gitIn(external, "rev-parse", "origin/main")).toBe(before);
   });
 
-  test("reports a clone failure as an error", () => {
-    expect(syncRepo(root, REPO, path.join(temporary, "missing.git"))).toMatchObject({ action: "error" });
+  test("reports a clone failure as an error", async () => {
+    expect(await syncRepo(root, REPO, path.join(temporary, "missing.git"))).toMatchObject({ action: "error" });
   });
 });
 
 describe("non-main default branches", () => {
   beforeEach(() => setup("production"));
 
-  test("syncs and reports origin's default branch", () => {
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "cloned", branch: "production", defaultBranch: "production" });
+  test("syncs and reports origin's default branch", async () => {
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "cloned", branch: "production", defaultBranch: "production" });
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ ready: true, defaultBranch: "production" });
   });
 });
@@ -243,9 +246,9 @@ describe("non-main default branches", () => {
 describe("checkoutStatus", () => {
   beforeEach(() => setup("main"));
 
-  test("reports missing, ready, changed, and stale checkouts", () => {
+  test("reports missing, ready, changed, and stale checkouts", async () => {
     expect(checkoutStatus(root, REPO, remote)).toEqual({ repo: REPO, path: "checkouts/demo", present: false, ready: false });
-    syncRepo(root, REPO, remote);
+    await syncRepo(root, REPO, remote);
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ present: true, ready: true, branch: "main", changes: 0, ahead: 0, behind: 0 });
 
     writeFileSync(path.join(checkout, "README.md"), "edited\n");
@@ -262,31 +265,31 @@ describe("checkoutStatus", () => {
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ ready: false, behind: 1 });
   });
 
-  test("counts untracked files even when Git is configured to hide them", () => {
-    syncRepo(root, REPO, remote);
+  test("counts untracked files even when Git is configured to hide them", async () => {
+    await syncRepo(root, REPO, remote);
     gitIn(checkout, "config", "status.showUntrackedFiles", "no");
     writeFileSync(path.join(checkout, "draft.txt"), "draft\n");
     expect(gitIn(checkout, "status", "--porcelain")).toBe("");
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ ready: false, changes: 1 });
-    expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "uncommitted changes" });
+    expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "uncommitted changes" });
   });
 
-  test("counts tracked files whose index flags hide edits from status", () => {
-    syncRepo(root, REPO, remote);
+  test("counts tracked files whose index flags hide edits from status", async () => {
+    await syncRepo(root, REPO, remote);
     for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
       gitIn(checkout, "update-index", flag, "README.md");
       writeFileSync(path.join(checkout, "README.md"), "edited\n");
       expect(gitIn(checkout, "status", "--porcelain")).toBe("");
       expect(checkoutStatus(root, REPO, remote)).toMatchObject({ ready: false, changes: 1 });
       publish(`${flag}\n`);
-      expect(syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "uncommitted changes" });
+      expect(await syncRepo(root, REPO, remote)).toMatchObject({ action: "skipped", reason: "uncommitted changes" });
       expect(readFileSync(path.join(checkout, "README.md"), "utf8")).toBe("edited\n");
       gitIn(checkout, "update-index", flag.replace("--", "--no-"), "README.md");
       gitIn(checkout, "checkout", "-q", "--", "README.md");
     }
   });
 
-  test("counts dirty submodules even when Git is configured to ignore them", () => {
+  test("counts dirty submodules even when Git is configured to ignore them", async () => {
     const library = path.join(temporary, "library");
     mkdirSync(library);
     gitInit(library);
@@ -294,7 +297,7 @@ describe("checkoutStatus", () => {
     gitIn(seed, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib");
     gitIn(seed, "commit", "-q", "-m", "add submodule");
     gitIn(seed, "push", "-q", remote, "HEAD");
-    syncRepo(root, REPO, remote);
+    await syncRepo(root, REPO, remote);
     gitIn(checkout, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
     gitIn(checkout, "config", "submodule.lib.ignore", "all");
     writeFileSync(path.join(checkout, "lib", "lib.txt"), "edited\n");
@@ -302,8 +305,8 @@ describe("checkoutStatus", () => {
     expect(checkoutStatus(root, REPO, remote)).toMatchObject({ ready: false, changes: 1 });
   });
 
-  test("compares the agent-tool pin with the version node_modules holds", () => {
-    syncRepo(root, REPO, remote);
+  test("compares the agent-tool pin with the version node_modules holds", async () => {
+    await syncRepo(root, REPO, remote);
     expect(checkoutStatus(root, REPO, remote)).not.toHaveProperty("agentTool");
 
     // An ignored node_modules leaves the checkout ready whatever it holds.
@@ -339,8 +342,8 @@ describe("checkoutStatus", () => {
     expect(staleInstalls([checkoutStatus(root, REPO, remote)], agentToolInstall(root))).toEqual([]);
   });
 
-  test("lists unmanaged checkout entries without touching them", () => {
-    syncRepo(root, REPO, remote);
+  test("lists unmanaged checkout entries without touching them", async () => {
+    await syncRepo(root, REPO, remote);
     mkdirSync(path.join(root, "checkouts", "old-clone"));
     mkdirSync(path.join(root, "checkouts", ".github"));
     writeFileSync(path.join(root, "checkouts", ".DS_Store"), "");

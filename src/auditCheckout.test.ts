@@ -20,6 +20,7 @@ describe("openCheckout tracked cache parity with git ls-files", () => {
       "assets/brand/icon.png",
       ".github/workflows/ci.yml",
       ".github/workflows/deploy.yaml",
+      ".github/workflows/x.yml/nested.txt",
       ".github/actions/setup/action.yml",
       ".gemini/config.yaml",
       ".gemini/settings.json",
@@ -60,6 +61,7 @@ describe("openCheckout tracked cache parity with git ls-files", () => {
       [":(glob)**/scripts/**/*.sh", ":(exclude,literal)scripts/local.sh"],
       [":(glob)**/*.md", ":(exclude,literal).agents/skills/ship-pr/SKILL.md", ":(exclude,glob).claude/**"],
       [":(literal)scripts/local.sh"],
+      [":(literal)assets/brand"],
       [":(glob).github/actions/**/action.yml", ":(glob).github/actions/**/action.yaml"],
       [":(glob)scripts/**/*.json"],
     ];

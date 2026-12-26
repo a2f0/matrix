@@ -662,3 +662,62 @@ test("health --remote runs external inspections concurrently while preserving ou
   expect(report.defaultBranches.green).toEqual(["a2f0/good", "a2f0/second"]);
   expect(report.branches.map(branch => branch.repo)).toEqual([`a2f0/${path.basename(root)}`, "a2f0/good", "a2f0/second"]);
 });
+
+test("audit preloads push-gate checks for gated checkouts and surfaces preload errors on the rule", async () => {
+  const gated = path.join(root, "checkouts", "good");
+  mkdirSync(path.join(gated, "scripts", "git", "hooks"), { recursive: true });
+  writeFileSync(path.join(gated, "scripts", "git", "hooks", "pre-push"), '#!/bin/sh\nexec agent-tool push-gate run --pre-push "$@"\n');
+  writeFileSync(
+    path.join(gated, "agent-tool.json"),
+    `${JSON.stringify({ schemaVersion: 1, hooks: { files: [{ source: "scripts/git/hooks/pre-push", target: "pre-push" }] }, pushGate: { steps: [] } })}\n`,
+  );
+  gitIn(gated, "add", "scripts/git/hooks/pre-push", "agent-tool.json");
+  gitIn(gated, "commit", "-q", "-m", "add push gate");
+
+  const seen: string[] = [];
+  const okRun = fakeServices({
+    pushGate: (_root, directory) => {
+      seen.push(directory);
+      return { status: "conforms" };
+    },
+  });
+  expect(await main(["audit", "good", "--rule", "push-gate"], root, undefined, okRun.services)).toBe(0);
+  expect(seen).toEqual([gated]);
+
+  const errRun = fakeServices({
+    pushGate: () => {
+      throw new Error("push-gate check crashed");
+    },
+  });
+  expect(await main(["audit", "good", "--rule", "push-gate"], root, undefined, errRun.services)).toBe(1);
+  expect(JSON.parse(errRun.writes.join(""))).toMatchObject({
+    ok: false,
+    failures: { "push-gate": ["a2f0/good"] },
+    checkouts: [{ failed: [{ rule: "push-gate", detail: "could not run agent-tool push-gate check: push-gate check crashed" }] }],
+  });
+});
+
+test("health --remote cancels queued work when a remote service fails", async () => {
+  for (const name of ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"]) checkout(name);
+  const repos = ["a2f0/good", "a2f0/r1", "a2f0/r2", "a2f0/r3", "a2f0/r4", "a2f0/r5", "a2f0/r6", "a2f0/r7", "a2f0/r8"];
+  writeFileSync(
+    path.join(root, "matrix.json"),
+    `${JSON.stringify({ schemaVersion: 1, protocol: "ssh", discover: { owner: "a2f0", visibility: "public", exclude: [] }, repos })}\n`,
+  );
+  let branchCalls = 0;
+  const { services } = fakeServices({
+    teardown: async () => {
+      await Bun.sleep(20);
+      return CLEAN_TEARDOWN;
+    },
+    listOwnerRepos: () => {
+      throw new Error("gh repo list failed");
+    },
+    branchPrune: (_root, directory) => {
+      branchCalls++;
+      return { repo: `a2f0/${path.basename(directory)}`, defaultBranch: "main", deleteBranchOnMerge: true, prune: [], keep: [] };
+    },
+  });
+  await expect(main(["health", "--remote"], root, undefined, services)).rejects.toThrow("gh repo list failed");
+  expect(branchCalls).toBeLessThan(repos.length);
+});
