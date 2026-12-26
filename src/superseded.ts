@@ -33,7 +33,7 @@ const SUPERSEDED: ReadonlyArray<{ id: string; pattern: RegExp; replacement: stri
   },
   // agent-tool 0.1.116 replaced unpinned bunx @a2f0/agent-tool@latest fallbacks in skills with the pinned CLI.
   {
-    id: "agent-tool-latest",
+    id: "agent-tool-unpinned",
     pattern: /@a2f0\/agent-tool@latest\b/,
     replacement: "the checkout's pinned agent-tool (bun run agent-tool or node_modules/.bin/agent-tool)",
   },

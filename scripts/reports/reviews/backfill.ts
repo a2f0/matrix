@@ -16,7 +16,6 @@ const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 // Match agent-tool review invocations at shell command position (mutually exclusive value branches avoid backtracking).
 const REVIEW_CMD_RE =
   /(?:^|&&|\|\||[;&\n({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+(?:@a2f0\/)?|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:(?:[^\s;&|\n]*\/)?agent-tool|(?:[^\s;&|\n]*\/)?src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(auto|agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
-const ALL_REVIEWERS: ReadonlySet<string> = new Set(REVIEWERS);
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
 const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
 const SHELL_BG_RE = /(?:^|[^>&|])&(?![&>\d])/;
@@ -225,7 +224,7 @@ function legacyReviewerName(legacy: string | undefined): string {
 function parseReviewerList(raw: string | undefined): string[] | null {
   if (!raw) return null;
   const names = raw.toLowerCase().split(",").filter(Boolean);
-  return names.length > 0 && names.every(name => ALL_REVIEWERS.has(name)) ? names : null;
+  return names.length > 0 && names.every(name => REVIEWERS.has(name)) ? names : null;
 }
 
 function applyExclusions(tail: string, reviewer: string, allowed: Set<string>): void {
@@ -239,15 +238,20 @@ function applyExclusions(tail: string, reviewer: string, allowed: Set<string>): 
 }
 
 function invocationAccepts(command: string, invocationEnd: number, reviewer: string): ReadonlySet<string> {
-  const tail = command.slice(invocationEnd).split(/(?:&&|\|\||[;|\n)])/)[0] ?? "";
+  // Join backslash line continuations before splitting on shell command separators (including lone `&`, keeping `2>&1` and `&>`).
+  const tail =
+    command
+      .slice(invocationEnd)
+      .replace(/\\\r?\n/g, " ")
+      .split(/(?:&&|\|\||(?<![>&])&(?![&>\d])|[;|\n)])/)[0] ?? "";
   let allowed: Set<string>;
   if (reviewer === "auto") {
-    allowed = new Set(ALL_REVIEWERS);
+    allowed = new Set(REVIEWERS);
   } else {
     const fallbackMatch = /(?:^|[ \t])--fallback(?:=["']?([a-z,]+)["']?|[ \t]+["']?([a-z,]+)["']?)?(?=$|[ \t])/i.exec(tail);
     if (!fallbackMatch) return new Set([reviewer]);
     const explicit = parseReviewerList(fallbackMatch[1] ?? fallbackMatch[2]);
-    allowed = explicit ? new Set([reviewer, ...explicit]) : new Set(ALL_REVIEWERS);
+    allowed = explicit ? new Set([reviewer, ...explicit]) : new Set(REVIEWERS);
   }
   applyExclusions(tail, reviewer, allowed);
   return allowed;
