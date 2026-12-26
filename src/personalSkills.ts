@@ -10,11 +10,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { object } from "./packageJson";
 
-/**
- * Claude Code configuration directories: the one `CLAUDE_CONFIG_DIR` names (Claude Code does not
- * expand `~`, so only an absolute path counts), `~/.claude`, then any other `~/.claude*`
- * directory holding `settings.json` or `.claude.json`, each once by real path, in that order.
- */
 function homeEntries(home: string): string[] {
   try {
     return readdirSync(home);
@@ -23,6 +18,11 @@ function homeEntries(home: string): string[] {
   }
 }
 
+/**
+ * Claude Code configuration directories: the one `CLAUDE_CONFIG_DIR` names (Claude Code does not
+ * expand `~`, so only an absolute path counts), `~/.claude`, then any other `~/.claude*`
+ * directory holding `settings.json` or `.claude.json`, each once by real path, in that order.
+ */
 export function claudeConfigDirs(home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const named = env.CLAUDE_CONFIG_DIR;
   const others = homeEntries(home)

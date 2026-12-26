@@ -91,12 +91,15 @@ sync_clean_main() {
     return 1
   fi
   git -C "$repo" pull --ff-only >>"$log" 2>&1
+  local pending="$repo/.git/matrix-cron-install-pending"
+  : >"$pending"
   local bun_bin
   bun_bin="$(bun_bin_for "$repo")"
   (
     cd "$repo"
     PATH="$bun_bin:$BASE_PATH" bun install --frozen-lockfile >>"$log" 2>&1
   )
+  rm -f -- "$pending"
 }
 
 current_step="preflight"

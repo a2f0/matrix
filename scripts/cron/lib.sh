@@ -38,6 +38,10 @@ cron_dir_older_than_minutes() {
 
 cron_lock_is_stale() {
   local lock_dir="$1"
+  # Reclaim any lock older than 3 hours even if an unrelated process reused the PID after a crash or reboot.
+  if cron_dir_older_than_minutes "$lock_dir" 180; then
+    return 0
+  fi
   local holder_pid=""
   [ -r "$lock_dir/pid" ] && holder_pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
   case "$holder_pid" in
@@ -76,9 +80,10 @@ cron_try_reclaim_stale_lock() {
   return "$reclaimed"
 }
 
-# Acquire a workspace-scoped atomic lockdir so concurrent Hermes cron jobs
-# (including --grace-minutes catch-up bursts after wake) serialize cleanly.
-# Default wait is 3600s, exceeding tearleads-metrics-nightly's 40m probe window.
+# Acquire a workspace-scoped atomic lockdir so shell cron jobs sharing a
+# workspace serialize cleanly. Agent jobs do not take this lock and continue
+# to rely on their clean-main preflight checks. Default wait is 3600s,
+# exceeding tearleads-metrics-nightly's 40m probe window.
 cron_acquire_lock() {
   local workspace="$1"
   local job_name="$2"

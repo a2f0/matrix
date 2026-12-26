@@ -196,11 +196,17 @@ describe("matrix-health.sh", () => {
         `${root}|run --silent health --remote --markdown`,
       ]);
 
-      // Dirty workspace is never touched by self-pull, yet health still runs.
+      // Advance origin again; a dirty workspace must not pull or reinstall, yet health still runs.
+      writeFileSync(path.join(pusher, "README.md"), "second\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance-2");
+      gitIn(pusher, "push", "-q", "origin", "main");
       writeFileSync(path.join(root, "local.tmp"), "wip\n");
       const dirty = run(root, "matrix-health.sh");
       expect(dirty.status).toBe(0);
+      expect(gitIn(root, "rev-parse", "HEAD")).toBe(targetHead);
       expect(readFileSync(path.join(root, "local.tmp"), "utf8")).toBe("wip\n");
+      expect(calls().filter(entry => entry.includes("install --frozen-lockfile"))).toHaveLength(2);
     },
     SPAWNS,
   );
@@ -308,6 +314,36 @@ describe("matrix-space-cleanup.sh", () => {
       const result = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "3", STUB_FAIL: `${SPACE}=3` });
       expect(result.status).toBe(3);
       expect(result.stdout).toContain("agent-tool space exited 3; last lines:");
+    },
+    SPAWNS,
+  );
+
+  test(
+    "warns with sync output when self-pull or post-pull install fails and still cleans",
+    () => {
+      const root = workspace("matrix-a");
+      gitIn(root, "remote", "set-url", "origin", path.join(temporary, "missing-origin.git"));
+      const pullFail = run(root, "matrix-space-cleanup.sh", { STUB_DOW: "3" });
+      expect(pullFail.status).toBe(0);
+      expect(pullFail.stdout.split("\n").slice(0, 2)).toEqual(["Matrix nightly space cleanup", "Totals: 1 GB"]);
+      expect(pullFail.stdout).toContain("WARN: could not fast-forward");
+
+      // Restore origin, advance it, and fail bun install so the install warning appears even if --min-age fails.
+      gitIn(root, "remote", "set-url", "origin", path.join(temporary, "origins", "matrix-a.git"));
+      const pusher = path.join(temporary, "space-pusher");
+      gitIn(temporary, "clone", "-q", "-b", "main", path.join(temporary, "origins", "matrix-a.git"), pusher);
+      writeFileSync(path.join(pusher, "README.md"), "space-advance\n");
+      gitIn(pusher, "add", "README.md");
+      gitIn(pusher, "commit", "-q", "-m", "advance");
+      gitIn(pusher, "push", "-q", "origin", "main");
+      const installFail = run(root, "matrix-space-cleanup.sh", {
+        STUB_DOW: "3",
+        STUB_FAIL: "install --frozen-lockfile=1",
+        STUB_SPACE_HELP: "usage: space",
+      });
+      expect(installFail.status).toBe(1);
+      expect(installFail.stdout).toContain("WARN: could not refresh dependencies");
+      expect(installFail.stdout).toContain("lacks 'space --min-age'");
     },
     SPAWNS,
   );

@@ -8,7 +8,8 @@ export type Gh = (args: string[]) => string;
 /** Async variant of Gh. */
 export type GhAsync = (args: string[]) => Promise<string>;
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+const READ_TIMEOUT_MS = 60_000;
+const MUTATION_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_BASE_MS = 1_000;
 const TRANSIENT_ERROR =
@@ -103,9 +104,13 @@ async function runGhAsyncOnce(args: string[], cwd: string | undefined, timeoutMs
   return unwrapGhResult(args, result);
 }
 
+function defaultTimeoutMs(args: string[]): number {
+  return isReadOnlyGh(args) ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
+}
+
 /** Run gh without a terminal, retrying transient errors on read-only commands. */
 export function runGh(args: string[], cwd?: string, options?: GhOptions): string {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs(args);
   const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const sleep = options?.sleep ?? Bun.sleepSync;
   for (let attempt = 1; ; attempt++) {
@@ -120,7 +125,7 @@ export function runGh(args: string[], cwd?: string, options?: GhOptions): string
 
 /** Async variant of runGh, used for concurrent GitHub API reads across checkouts. */
 export async function runGhAsync(args: string[], cwd?: string, options?: GhAsyncOptions): Promise<string> {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs(args);
   const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const sleep = options?.sleep ?? ((ms: number) => Bun.sleep(ms));
   for (let attempt = 1; ; attempt++) {
