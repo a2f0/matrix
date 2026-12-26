@@ -118,6 +118,11 @@ test("pages every merged pull request, keeping only aggregate inputs, and stops 
   const hidden = { repository: { ...RECORDED_PAGE.repository, isPrivate: true } };
   expect(fetchMergedPrs(REPO, null, () => hidden)).toEqual({ isPrivate: true, prs: [] });
   expect(() => fetchMergedPrs(REPO, null, () => ({ repository: null }))).toThrow("no repository");
+  expect(() =>
+    fetchMergedPrs("a2f0/Tearleads", null, () => ({
+      repository: { ...RECORDED_PAGE.repository, nameWithOwner: "a2f0/tearleads" },
+    })),
+  ).toThrow("does not match GitHub's canonical 'a2f0/tearleads'");
 });
 
 test("classifies Conventional Commit types and size buckets", () => {

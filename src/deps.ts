@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { git } from "./git";
 import { checkoutPath } from "./manifest";
-import { object, parseObject } from "./packageJson";
+import { object, parseObject, resolveCatalogSpec, unwrapNpmAlias, workspacePatterns } from "./packageJson";
 
 const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const NON_REGISTRY_SPEC = /^(?:workspace|file|link|portal|catalog|git|git\+[a-z]+|https?|github|gitlab|bitbucket|ssh):/i;
@@ -60,11 +60,6 @@ function readJsonObject(file: string): Record<string, unknown> | undefined {
   }
 }
 
-function workspacePatterns(rootPkg: Record<string, unknown>): string[] {
-  const raw = Array.isArray(rootPkg.workspaces) ? rootPkg.workspaces : object(rootPkg.workspaces)?.packages;
-  return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
-}
-
 function scanPatternManifests(directory: string, pattern: string, excluded: readonly Bun.Glob[], seen: Set<string>, records: PackageRecord[]): void {
   const clean = pattern.replace(/\/+$/, "");
   for (const rel of new Bun.Glob(`${clean}/package.json`).scanSync({ cwd: directory })) {
@@ -91,24 +86,29 @@ function collectManifests(directory: string): PackageRecord[] {
   return records;
 }
 
-function resolveCatalog(rootPkg: Record<string, unknown>, spec: string, pkgName: string): string {
-  if (!spec.startsWith("catalog:")) return spec;
-  const catalogName = spec.slice("catalog:".length);
-  const catalogs = object(rootPkg.catalogs) ?? object(object(rootPkg.workspaces)?.catalogs);
-  const catalog = catalogName === "" ? (object(rootPkg.catalog) ?? object(object(rootPkg.workspaces)?.catalog)) : object(catalogs?.[catalogName]);
-  const resolved = catalog?.[pkgName];
-  return typeof resolved === "string" ? resolved : spec;
-}
-
-function repoHead(directory: string): string | null {
+/**
+ * Resolve the producer commit to compare Git-SHA pins against: `HEAD` when the
+ * checkout sits on its default branch (or has no `origin/HEAD`), or `origin/HEAD`
+ * when the checkout is on a feature branch so unmerged branch work does not
+ * make consumers look stale.
+ */
+function producerHead(directory: string): string | null {
   if (!existsSync(path.join(directory, ".git"))) return null;
+  const originSymref = git(directory, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  const defaultBranch = originSymref.status === 0 ? originSymref.stdout.trim().replace(/^origin\//, "") : "";
+  const currentBranch = git(directory, ["symbolic-ref", "--short", "HEAD"]);
+  const onFeatureBranch = defaultBranch !== "" && (currentBranch.status !== 0 || currentBranch.stdout.trim() !== defaultBranch);
+  if (onFeatureBranch) {
+    const originHead = git(directory, ["rev-parse", "refs/remotes/origin/HEAD"]);
+    if (originHead.status === 0 && originHead.stdout.trim()) return originHead.stdout.trim();
+  }
   const result = git(directory, ["rev-parse", "HEAD"]);
   return result.status === 0 ? result.stdout.trim() || null : null;
 }
 
-function commitsBehind(producerDir: string, pinnedSha: string, producerHead: string): number | null {
-  if (producerHead.startsWith(pinnedSha)) return 0;
-  const result = git(producerDir, ["rev-list", "--count", `${pinnedSha}..${producerHead}`]);
+function commitsBehind(producerDir: string, pinnedSha: string, headSha: string): number | null {
+  if (headSha.startsWith(pinnedSha)) return 0;
+  const result = git(producerDir, ["rev-list", "--count", `${pinnedSha}..${headSha}`]);
   if (result.status !== 0) return null;
   const count = Number(result.stdout.trim());
   return Number.isInteger(count) && count >= 0 ? count : null;
@@ -156,7 +156,7 @@ function discoverProducers(
   for (const repo of allRepos) {
     const dir = checkoutPath(root, repo);
     if (!existsSync(dir)) continue;
-    const head = repoHead(dir);
+    const head = producerHead(dir);
     byRepoLower.set(repo.toLowerCase(), { repo, directory: dir, head });
     const manifests = collectManifests(dir);
     if (manifests.length === 0) continue;
@@ -177,14 +177,6 @@ function isNpmPinStale(spec: string, producerVersion: string): boolean {
   } catch {
     return true;
   }
-}
-
-function unwrapNpmAlias(pkgName: string, spec: string): { pkgName: string; spec: string } {
-  if (!spec.startsWith("npm:")) return { pkgName, spec };
-  const target = spec.slice(4);
-  const at = target.indexOf("@", 1);
-  if (at <= 0) return { pkgName: target, spec: "*" };
-  return { pkgName: target.slice(0, at), spec: target.slice(at + 1) };
 }
 
 function classifyEdge(
@@ -221,12 +213,12 @@ function classifyEdge(
     return undefined;
   }
   const target = unwrapNpmAlias(pkgName, resolvedSpec);
-  const producer = byPackage.get(target.pkgName);
+  const producer = byPackage.get(target.name);
   if (!producer || producer.repo === consumer) return undefined;
   return {
     producer: producer.repo,
     consumer,
-    package: target.pkgName,
+    package: target.name,
     manifest,
     spec: resolvedSpec,
     kind: "npm",
@@ -248,7 +240,7 @@ function collectManifestEdges(
   const entries = DEP_SECTIONS.flatMap(section => Object.entries(object(record.data[section]) ?? {}));
   for (const [pkgName, raw] of entries) {
     if (typeof raw !== "string" || seen.has(pkgName)) continue;
-    const edge = classifyEdge(consumer, record.manifest, pkgName, resolveCatalog(rootPkg, raw, pkgName), byPackage, byRepoLower);
+    const edge = classifyEdge(consumer, record.manifest, pkgName, resolveCatalogSpec(rootPkg, raw, pkgName), byPackage, byRepoLower);
     if (!edge) continue;
     seen.add(pkgName);
     edges.push(edge);

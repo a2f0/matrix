@@ -26,6 +26,7 @@
           "src/lockfile.ts",
           "src/manifest.ts",
           "src/markdown.ts",
+          "src/mise.ts",
           "src/options.ts",
           "src/packageJson.ts",
           "src/personalSkills.ts",

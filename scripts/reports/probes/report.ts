@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { checkoutPath } from "../../../src/manifest";
+import { readMiseTools, resolveMiseBinDirs } from "../../../src/mise";
 import { artifactsRoot, writeFileAtomic } from "../shared/publish";
 import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../shared/r2";
 import { mergeNightlyProbesHistories } from "./merge";
@@ -85,72 +85,14 @@ export function probesRemoteKey(prefix: string): string {
   return `${prefix ? `${prefix}/` : ""}nightly-probes/v1/${NIGHTLY_PROBES_REPO}/nightly-probes.json`;
 }
 
-function miseInstallsDir(env: NodeJS.ProcessEnv): string {
-  const miseData = env.MISE_DATA_DIR?.trim();
-  if (miseData) return path.join(path.resolve(miseData), "installs");
-  const xdg = env.XDG_DATA_HOME?.trim();
-  const base = xdg && path.isAbsolute(xdg) ? xdg : path.join(env.HOME || homedir(), ".local", "share");
-  return path.join(base, "mise", "installs");
-}
-
-function miseToolSlug(toolName: string): string {
-  return toolName
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-    .replace(/[^A-Za-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .toLowerCase();
-}
-
-function extractToolVersion(raw: unknown): string | null {
-  if (typeof raw === "string" && raw.trim()) return raw.trim();
-  if (typeof raw === "object" && raw !== null && "version" in raw && typeof raw.version === "string" && raw.version.trim()) {
-    return raw.version.trim();
-  }
-  return null;
-}
-
-function isDir(target: string): boolean {
-  try {
-    return statSync(target).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function toolBinDirs(installRoot: string): string[] {
-  if (!isDir(installRoot)) return [];
-  const directBin = path.join(installRoot, "bin");
-  if (isDir(directBin)) return [directBin];
-  const nestedBins: string[] = [];
-  for (const entry of readdirSync(installRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const nested = path.join(installRoot, entry.name, "bin");
-    if (isDir(nested)) nestedBins.push(nested);
-  }
-  return nestedBins.length > 0 ? nestedBins : [installRoot];
-}
-
-function parseMiseTools(repoDir: string): Array<[string, string]> {
-  const tomlPath = path.join(repoDir, ".mise.toml");
-  if (!existsSync(tomlPath)) return [];
-  const parsed = Bun.TOML.parse(readFileSync(tomlPath, "utf8")) as { tools?: unknown };
-  if (typeof parsed.tools !== "object" || parsed.tools === null) return [];
-  const out: Array<[string, string]> = [];
-  for (const [name, spec] of Object.entries(parsed.tools)) {
-    const version = extractToolVersion(spec);
-    if (version) out.push([name, version]);
-  }
-  return out;
-}
-
-function findBunExecutable(bunDirs: readonly string[], pinnedBun: string | null, repoDir: string, installs: string): string {
+function findBunExecutable(bunDirs: readonly string[], pinnedBun: string | null, repoDir: string, installs: string, configFile: string): string {
   for (const dir of bunDirs) {
     const candidate = path.join(dir, "bun");
     if (existsSync(candidate)) return candidate;
   }
   if (pinnedBun) {
     const expected = path.join(installs, "bun", pinnedBun, "bin", "bun");
-    throw new Error(`Pinned bun ${pinnedBun} from ${path.join(repoDir, ".mise.toml")} is not installed at '${expected}'.`);
+    throw new Error(`Pinned bun ${pinnedBun} from ${path.join(repoDir, configFile)} is not installed at '${expected}'.`);
   }
   return "bun";
 }
@@ -165,32 +107,31 @@ function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv, pathValue: string): NodeJS
   return env;
 }
 
+function collectMisePathDirs(
+  tools: readonly { readonly tool: string; readonly version: string }[],
+  installsRoot: string,
+): { bunDirs: string[]; otherDirs: string[]; pinnedBun: string | null; pinnedRust: string | null } {
+  const pinnedBun = tools.find(entry => entry.tool === "bun")?.version ?? null;
+  const pinnedRust = tools.find(entry => entry.tool === "rust")?.version ?? null;
+  const bunDirs = pinnedBun ? resolveMiseBinDirs("bun", pinnedBun, installsRoot, { fallbackToRoot: true }) : [];
+  const otherDirs = tools
+    .filter(entry => entry.tool !== "bun")
+    .flatMap(entry => resolveMiseBinDirs(entry.tool, entry.version, installsRoot, { fallbackToRoot: true }));
+  return { bunDirs, otherDirs, pinnedBun, pinnedRust };
+}
+
 /**
  * Resolve the pinned Bun executable, `PATH`, and `RUSTUP_TOOLCHAIN` from
- * `<repoDir>/.mise.toml` directly on disk without ever running `mise trust`.
+ * `<repoDir>/.mise.toml` (or `mise.toml`) directly on disk without ever running `mise trust`.
  */
 export function resolveMiseToolEnv(repoDir: string, baseEnv: NodeJS.ProcessEnv = process.env): { bunBin: string; env: NodeJS.ProcessEnv } {
-  const installs = miseInstallsDir(baseEnv);
-  const bunDirs: string[] = [];
-  const otherDirs: string[] = [];
-  let pinnedBun: string | null = null;
-  let pinnedRust: string | null = null;
-
-  for (const [name, version] of parseMiseTools(repoDir)) {
-    const dirs = toolBinDirs(path.join(installs, miseToolSlug(name), version));
-    if (name === "bun") {
-      pinnedBun = version;
-      bunDirs.push(...dirs);
-    } else {
-      if (name === "rust") pinnedRust = version;
-      otherDirs.push(...dirs);
-    }
-  }
-
+  const { configFile, installsRoot, tools, errors } = readMiseTools(repoDir, baseEnv);
+  if (errors.length > 0) throw new Error(`Failed to read ${errors.join("; ")} in '${repoDir}'.`);
+  const { bunDirs, otherDirs, pinnedBun, pinnedRust } = collectMisePathDirs(tools, installsRoot);
   const existingPath = (baseEnv.PATH ?? "").split(path.delimiter).filter(Boolean);
   const env = sanitizeChildEnv(baseEnv, [...new Set([...bunDirs, ...otherDirs, ...existingPath])].join(path.delimiter));
   if (pinnedRust) env.RUSTUP_TOOLCHAIN = pinnedRust;
-  return { bunBin: findBunExecutable(bunDirs, pinnedBun, repoDir, installs), env };
+  return { bunBin: findBunExecutable(bunDirs, pinnedBun, repoDir, installsRoot, configFile ?? ".mise.toml"), env };
 }
 
 export function parseCollectorReceipt(stdout: string): CollectorResult {

@@ -7,7 +7,7 @@ import { typescriptGuarded } from "./cycleGuards";
 import { git } from "./git";
 import { checkoutPath, isGitHubSsh } from "./manifest";
 import { hasLink, hasSection, headings, nonBlankLines, section } from "./markdown";
-import { AGENT_TOOL, compareVersions, dependency, object, parseObject } from "./packageJson";
+import { AGENT_TOOL, compareVersions, dependency, object, parseObject, resolveCatalogSpec, unwrapNpmAlias, workspacePatterns } from "./packageJson";
 import { checkRunsOnPush, type PushGateResult, runsOnEveryPush, runsOnPushTo, ungatedCalls, ungatedShippingJobs, workflowName } from "./pushGates";
 import { supersededGuidance } from "./superseded";
 import { plural } from "./text";
@@ -275,9 +275,7 @@ interface RegistryDependency {
 
 /** Workspace member package.json files declared by `workspaces`, excluding negated patterns. */
 function workspaceMemberFiles(checkout: Checkout): string[] {
-  const declared = checkout.packageJson?.workspaces;
-  const listed: unknown = Array.isArray(declared) ? declared : object(declared)?.packages;
-  const patterns = (Array.isArray(listed) ? listed : []).filter(pattern => typeof pattern === "string");
+  const patterns = workspacePatterns(checkout.packageJson);
   const globs = (negated: boolean) =>
     patterns.filter(pattern => pattern.startsWith("!") === negated).map(pattern => new Bun.Glob(pattern.replace(/^!/, "").replace(/\/+$/, "")));
   const [included, excluded] = [globs(false), globs(true)];
@@ -295,24 +293,15 @@ function installedManifests(checkout: Checkout): Array<Record<string, unknown> |
   return [checkout.packageJson, ...workspaceMemberFiles(checkout).map(file => parseObject(checkout.read(file)))];
 }
 
-function resolveCatalogPin(root: Record<string, unknown> | undefined, spec: string, pkg: string): string {
-  if (!spec.startsWith("catalog:")) return spec;
-  const name = spec.slice("catalog:".length);
-  const catalogs = object(root?.catalogs) ?? object(object(root?.workspaces)?.catalogs);
-  const catalog = name === "" ? (object(root?.catalog) ?? object(object(root?.workspaces)?.catalog)) : object(catalogs?.[name]);
-  const resolved = catalog?.[pkg];
-  return typeof resolved === "string" ? resolved : spec;
-}
-
 /** Workspace members that declare `@a2f0/agent-tool` with a different pin than the root. */
 function workspaceAgentToolPinProblems(checkout: Checkout, rootPin: string | undefined): string[] {
   if (rootPin === undefined) return [];
-  const expected = resolveCatalogPin(checkout.packageJson, rootPin, AGENT_TOOL);
+  const expected = resolveCatalogSpec(checkout.packageJson, rootPin, AGENT_TOOL);
   const problems: string[] = [];
   for (const file of workspaceMemberFiles(checkout)) {
     const raw = dependency(parseObject(checkout.read(file)), AGENT_TOOL);
     if (raw === undefined) continue;
-    const memberPin = resolveCatalogPin(checkout.packageJson, raw, AGENT_TOOL);
+    const memberPin = resolveCatalogSpec(checkout.packageJson, raw, AGENT_TOOL);
     if (memberPin !== expected) problems.push(`${file} pins ${memberPin}, expected ${expected} to match root package.json`);
   }
   return problems;
@@ -326,15 +315,9 @@ function workspaceAgentToolPinProblems(checkout: Checkout, rootPin: string | und
 function registryDependencies(manifest: Record<string, unknown> | undefined): RegistryDependency[] {
   return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].flatMap(field =>
     Object.entries(object(manifest?.[field]) ?? {})
-      .map(([name, spec]) => (typeof spec === "string" && spec.startsWith("npm:") ? aliasTarget(spec.slice(4)) : { name, spec, alias: false }))
+      .map(([name, spec]) => (typeof spec === "string" ? unwrapNpmAlias(name, spec) : { name, spec, alias: false }))
       .filter(({ spec }) => !(typeof spec === "string" && NON_REGISTRY_SPEC.test(spec))),
   );
-}
-
-/** The package and range an npm alias's `<name>@<range>` names; a bare name takes any version. */
-function aliasTarget(target: string): RegistryDependency {
-  const at = target.indexOf("@", 1);
-  return at === -1 ? { name: target, spec: "*", alias: true } : { name: target.slice(0, at), spec: target.slice(at + 1), alias: true };
 }
 
 /** Parse TOML that should hold a table; missing or malformed TOML gives undefined. */
@@ -420,6 +403,9 @@ const RUN_SCRIPT_PATTERNS = [
 ] as const;
 const LOCAL_SCRIPT_FILE =
   /(?:^|[\s"'`(=;])(?:\.\/|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})\/)?((?:[A-Za-z0-9_.-]+\/)*scripts\/[A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))(?=[\s"'`);&|]|$)/g;
+const SIBLING_SCRIPT_FILE =
+  /(?:^|[\s"'`(=;])(?:\.\/|\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})\/)([A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))(?=[\s"'`);&|]|$)/g;
+const ROOT_DIR_VAR = /(?:REPO|ROOT|TOPLEVEL|WORKSPACE|PROJECT)/i;
 
 const stripHashComments = (text: string): string =>
   text
@@ -440,13 +426,11 @@ function stripFileComments(file: string, content: string): string {
 
 const runsPermissionsCheck = (text: string): boolean => /\bpermissions\s+check\b/.test(text) || /["'`]permissions["'`]\s*,\s*["'`]check["'`]/.test(text);
 
-function workflowRunsOnCiEvents(parsed: Record<string, unknown>): boolean {
+function workflowRunsOnCiEvents(parsed: Record<string, unknown>, defaultBranch: string): boolean {
   const on = "on" in parsed ? parsed.on : parsed.true;
-  if (on === undefined) return true;
-  if (typeof on === "string") return on === "push" || on === "pull_request";
-  if (Array.isArray(on)) return on.includes("push") || on.includes("pull_request");
-  const events = object(on);
-  return events !== undefined && ("push" in events || "pull_request" in events);
+  if (on === "pull_request" || (Array.isArray(on) && on.includes("pull_request"))) return true;
+  if (object(on) && "pull_request" in object(on)!) return true;
+  return runsOnPushTo(parsed, defaultBranch);
 }
 
 function collectYamlSteps(steps: unknown, runs: string[], usesRefs: string[]): void {
@@ -468,25 +452,21 @@ function collectWorkflowJobs(jobs: Record<string, unknown>, runs: string[], uses
   }
 }
 
-function extractYamlCommands(raw: string, requireCiTrigger: boolean): { runs: string[]; usesRefs: string[] } {
+function extractYamlCommands(raw: string, defaultBranch: string | null): { runs: string[]; usesRefs: string[] } {
   const runs: string[] = [];
   const usesRefs: string[] = [];
+  let parsed: Record<string, unknown> | undefined;
   try {
-    const parsed = object(Bun.YAML.parse(raw));
-    if (!parsed || (requireCiTrigger && !workflowRunsOnCiEvents(parsed))) return { runs, usesRefs };
-    const jobs = object(parsed.jobs);
-    if (jobs) collectWorkflowJobs(jobs, runs, usesRefs);
-    collectYamlSteps(object(parsed.runs)?.steps, runs, usesRefs);
-    collectYamlSteps(parsed.steps, runs, usesRefs);
-    return { runs, usesRefs };
+    parsed = object(Bun.YAML.parse(raw));
   } catch {
-    // Malformed YAML: fall back to active single-line `run:` directives only (ignoring `#` comment lines).
-    for (const line of raw.split("\n")) {
-      const match = /^\s*(?:-\s*)?run:\s*(.+)$/.exec(line);
-      if (match?.[1]) runs.push(match[1]);
-    }
     return { runs, usesRefs };
   }
+  if (!parsed || (defaultBranch !== null && !workflowRunsOnCiEvents(parsed, defaultBranch))) return { runs, usesRefs };
+  const jobs = object(parsed.jobs);
+  if (jobs) collectWorkflowJobs(jobs, runs, usesRefs);
+  collectYamlSteps(object(parsed.runs)?.steps, runs, usesRefs);
+  collectYamlSteps(parsed.steps, runs, usesRefs);
+  return { runs, usesRefs };
 }
 
 function resolveLocalUses(checkout: Checkout, uses: string): string | undefined {
@@ -496,7 +476,12 @@ function resolveLocalUses(checkout: Checkout, uses: string): string | undefined 
   return candidates.find(file => checkout.read(file) !== undefined);
 }
 
-function enqueueLocalUses(checkout: Checkout, usesList: readonly string[], seenUses: Set<string>, queue: string[]): void {
+interface ReachQueueItem {
+  readonly text: string;
+  readonly sourceDir: string | null;
+}
+
+function enqueueLocalUses(checkout: Checkout, usesList: readonly string[], seenUses: Set<string>, queue: ReachQueueItem[]): void {
   const pending = [...usesList];
   for (let uses = pending.shift(); uses !== undefined; uses = pending.shift()) {
     const file = resolveLocalUses(checkout, uses);
@@ -504,8 +489,8 @@ function enqueueLocalUses(checkout: Checkout, usesList: readonly string[], seenU
     seenUses.add(file);
     const content = checkout.read(file);
     if (content === undefined) continue;
-    const extracted = extractYamlCommands(content, false);
-    queue.push(...extracted.runs);
+    const extracted = extractYamlCommands(content, null);
+    for (const text of extracted.runs) queue.push({ text, sourceDir: null });
     pending.push(...extracted.usesRefs);
   }
 }
@@ -523,48 +508,65 @@ function normalizeRelativeFile(raw: string): string | undefined {
   return !normalized || normalized === "." || normalized.startsWith("..") || normalized.startsWith("/") ? undefined : normalized;
 }
 
-function extractFileRefs(text: string): string[] {
+function collectMatchedFiles(text: string, pattern: RegExp, resolve: (raw: string) => string): string[] {
   const files: string[] = [];
-  for (const match of text.matchAll(LOCAL_SCRIPT_FILE)) {
-    const file = match[1] ? normalizeRelativeFile(match[1]) : undefined;
+  for (const match of text.matchAll(pattern)) {
+    const file = match[1] ? normalizeRelativeFile(resolve(match[1])) : undefined;
     if (file) files.push(file);
   }
+  return files;
+}
+
+function collectSiblingFiles(text: string, sourceDir: string): string[] {
+  const files: string[] = [];
+  for (const match of text.matchAll(SIBLING_SCRIPT_FILE)) {
+    const varName = match[1] ?? match[2];
+    if (varName && ROOT_DIR_VAR.test(varName)) continue;
+    const file = match[3] ? normalizeRelativeFile(path.posix.join(sourceDir, match[3])) : undefined;
+    if (file) files.push(file);
+  }
+  return files;
+}
+
+function extractFileRefs(text: string, sourceDir: string | null): string[] {
+  const files = collectMatchedFiles(text, LOCAL_SCRIPT_FILE, raw => raw);
+  if (sourceDir !== null) files.push(...collectSiblingFiles(text, sourceDir));
   if (/\bpre-commit\b/.test(text)) files.push(".pre-commit-config.yaml");
   return files;
 }
 
-function enqueueScriptRefs(checkout: Checkout, text: string, seenScripts: Set<string>, queue: string[]): void {
+function enqueueScriptRefs(checkout: Checkout, text: string, seenScripts: Set<string>, queue: ReachQueueItem[]): void {
   for (const name of extractScriptRefs(text)) {
     if (seenScripts.has(name)) continue;
     seenScripts.add(name);
     const body = checkout.scripts[name];
-    if (typeof body === "string") queue.push(body);
+    if (typeof body === "string") queue.push({ text: body, sourceDir: null });
   }
 }
 
-function enqueueFileRefs(checkout: Checkout, text: string, seenFiles: Set<string>, queue: string[]): void {
-  for (const file of extractFileRefs(text)) {
+function enqueueFileRefs(checkout: Checkout, item: ReachQueueItem, seenFiles: Set<string>, queue: ReachQueueItem[]): void {
+  for (const file of extractFileRefs(item.text, item.sourceDir)) {
     if (seenFiles.has(file)) continue;
     seenFiles.add(file);
     const content = checkout.read(file);
-    if (content !== undefined) queue.push(stripFileComments(file, content));
+    if (content !== undefined) queue.push({ text: stripFileComments(file, content), sourceDir: path.posix.dirname(file) });
   }
 }
 
-/** Whether any push/PR GitHub Actions workflow reaches `permissions check` directly or via reusable workflows, composite actions, package scripts, run-groups, pre-commit, or local scripts. */
+/** Whether any default-branch push or PR workflow reaches `permissions check` directly or via reusable workflows, composite actions, package scripts, run-groups, pre-commit, or local scripts. */
 function workflowReachesPermissionsCheck(checkout: Checkout): boolean {
-  const queue: string[] = [];
+  const queue: ReachQueueItem[] = [];
   const seenUses = new Set<string>();
   for (const raw of workflows(checkout)) {
-    const extracted = extractYamlCommands(raw, true);
-    queue.push(...extracted.runs);
+    const extracted = extractYamlCommands(raw, checkout.defaultBranch);
+    for (const text of extracted.runs) queue.push({ text, sourceDir: null });
     enqueueLocalUses(checkout, extracted.usesRefs, seenUses, queue);
   }
   const seenScripts = new Set<string>();
   const seenFiles = new Set<string>();
   for (let current = queue.shift(); current !== undefined; current = queue.shift()) {
-    if (runsPermissionsCheck(current)) return true;
-    enqueueScriptRefs(checkout, current, seenScripts, queue);
+    if (runsPermissionsCheck(current.text)) return true;
+    enqueueScriptRefs(checkout, current.text, seenScripts, queue);
     enqueueFileRefs(checkout, current, seenFiles, queue);
   }
   return false;

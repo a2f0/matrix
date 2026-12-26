@@ -43,3 +43,28 @@ export function dependency(manifest: Record<string, unknown> | undefined, name: 
   }
   return undefined;
 }
+
+/** Workspace glob patterns declared in a root `package.json`'s `workspaces` field (array or `{ packages }`). */
+export function workspacePatterns(manifest: Record<string, unknown> | undefined): string[] {
+  const declared = manifest?.workspaces;
+  const listed: unknown = Array.isArray(declared) ? declared : object(declared)?.packages;
+  return Array.isArray(listed) ? listed.filter((item): item is string => typeof item === "string") : [];
+}
+
+/** Resolve a Bun `catalog:` or `catalog:<name>` specifier against root `catalog`/`catalogs` (or `workspaces.catalog*`). */
+export function resolveCatalogSpec(root: Record<string, unknown> | undefined, spec: string, pkgName: string): string {
+  if (!spec.startsWith("catalog:")) return spec;
+  const catalogName = spec.slice("catalog:".length);
+  const catalogs = object(root?.catalogs) ?? object(object(root?.workspaces)?.catalogs);
+  const catalog = catalogName === "" ? (object(root?.catalog) ?? object(object(root?.workspaces)?.catalog)) : object(catalogs?.[catalogName]);
+  const resolved = catalog?.[pkgName];
+  return typeof resolved === "string" ? resolved : spec;
+}
+
+/** Unwrap an `npm:<target>@<range>` alias specifier into its target package name, version range, and alias flag. */
+export function unwrapNpmAlias(pkgName: string, spec: string): { readonly name: string; readonly spec: string; readonly alias: boolean } {
+  if (!spec.startsWith("npm:")) return { name: pkgName, spec, alias: false };
+  const target = spec.slice(4);
+  const at = target.indexOf("@", 1);
+  return at <= 0 ? { name: target, spec: "*", alias: true } : { name: target.slice(0, at), spec: target.slice(at + 1), alias: true };
+}

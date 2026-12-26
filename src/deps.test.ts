@@ -187,4 +187,25 @@ describe("inspectDeps", () => {
     },
     SPAWNS,
   );
+
+  test(
+    "compares git-SHA pins against origin/HEAD when a producer checkout is on a feature branch",
+    () => {
+      const root = tempDir("matrix-deps-branch");
+      const prod = repoDir(root, "prod");
+      const mainSha = commitFile(prod, "package.json", JSON.stringify({ name: "@a2f0/prod", version: "0.1.0" }));
+      gitIn(prod, "update-ref", "refs/remotes/origin/main", mainSha);
+      gitIn(prod, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      gitIn(prod, "checkout", "-q", "-b", "feat/wip");
+      commitFile(prod, "wip.txt", "unmerged\n");
+
+      const app = repoDir(root, "app");
+      commitFile(app, "package.json", JSON.stringify({ name: "app", private: true, dependencies: { "@a2f0/prod": `github:a2f0/prod#${mainSha}` } }));
+
+      const report = inspectDeps(root, ["a2f0/prod", "a2f0/app"]);
+      expect(report.staleEdges).toEqual([]);
+      expect(report.edges[0]).toMatchObject({ producer: "a2f0/prod", consumer: "a2f0/app", current: mainSha, pinned: mainSha, stale: false, commitsBehind: 0 });
+    },
+    SPAWNS,
+  );
 });

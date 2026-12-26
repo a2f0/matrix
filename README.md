@@ -142,12 +142,14 @@ other's file, so both can run before one pull request ships them.
 
 `ci:report` and `delivery:report` default to `a2f0/tearleads` (feeding the CI &
 Delivery tab of metrics.tearleads.com) and accept `--repo <owner/name>` for any
-public repository (repositories outside `a2f0/` require `--out` so default
-paths in `../matrix-artifacts/<name>/` never collide). Both write only
+public repository (repositories outside `a2f0/` require `--out`, and
+`ci:report` also requires `--repo-dir`, so default paths in
+`../matrix-artifacts/<name>/` and `checkouts/<name>` never collide). Both write only
 aggregates: a closed schema, checked key by key before every write, holds no
 branch names, actors, emails, commits, PR numbers, or titles, and each refuses
 to publish unless GitHub reports the target repository as public. `ci:report`
-runs agent-tool's export in a clone (`--repo-dir`, default its matrix checkout)
+runs agent-tool's export in a clone (`--repo-dir`, default its matrix checkout
+for `a2f0/*`, required outside `a2f0/`)
 and keeps each workflow's merged runs in a private store (`--cache-dir`, default
 `~/.local/state/matrix/ci-timings`); `--workflow <file>` (repeatable) overrides
 the workflow set (partial subsets require `--out` and cannot `--mirror-r2`),
