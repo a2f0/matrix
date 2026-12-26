@@ -73,6 +73,7 @@ which the agent-tool pin updates:
 | A `scripts/` path inside the take-screenshots, space-cleanup, performance-pass, or seo-optimization skill, which ran those skills from a clone's copy | `agent-tool screenshots`, `space`, `perf`, or `seo probe` (0.1.70–0.1.74) |
 | The personal skill `link` and `check-links` subcommands, which agent-tool 0.1.71 removed | The managed skills `agent-tool skills install --apply` writes ([shared skills](tooling.md#shared-skills)) |
 | `url.https://github.com/.insteadOf`, which sends GitHub SSH URLs to HTTPS and its keychain helper | SSH through `ssh.github.com:443` ([GitHub over SSH](health.md#github-over-ssh)) |
+| `@a2f0/agent-tool@latest`, which runs an unpinned release instead of the checkout's pin | The checkout's pinned `agent-tool` (`bun run agent-tool` or `node_modules/.bin/agent-tool`) |
 
 ## Changing the audit
 

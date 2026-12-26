@@ -15,7 +15,7 @@ const FAILURE_REASONS = KNOWN_FAILURE_REASONS;
 const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 // Match agent-tool review invocations at shell command position (mutually exclusive value branches avoid backtracking).
 const REVIEW_CMD_RE =
-  /(?:^|&&|\|\||[;&\n({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+(?:@a2f0\/)?|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:(?:[^\s;&|\n]*\/)?agent-tool|(?:[^\s;&|\n]*\/)?src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
+  /(?:^|&&|\|\||[;&\n({])[ \t]*(?:env[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?(?:bunx[ \t]+(?:@a2f0\/)?|bun[ \t]+(?:run[ \t]+(?:--cwd[ \t]+(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*)[ \t]+)?)?|(?:[^\s;&|\n]*\/)?)?(?:(?:[^\s;&|\n]*\/)?agent-tool|(?:[^\s;&|\n]*\/)?src\/index\.ts)(?:[ \t]+--(?:repo|config)(?:=|[ \t]+)(?:"[^"\n]+"|'[^'\n]+'|[^"'\s;&|\n][^\s;&|\n]*))*[ \t]+(?:review(?![ \t]+carry\b)[ \t]+(auto|agy|claude|codex|opencode)\b|solicit(ClaudeCode|Codex|Opencode)Review\b)/g;
 const BG_PATH_RE = /\/(?:private\/)?tmp\/[^\s"'`),;]+/g;
 const BG_TASK_ID_RE = /\b(?:task(?:_id)?|id)\s*[:=]\s*([A-Za-z0-9_-]{6,})/i;
 const SHELL_BG_RE = /(?:^|[^>&|])&(?![&>\d])/;
@@ -212,6 +212,7 @@ interface ReviewInvocationMatch {
   readonly index: number;
   readonly text: string;
   readonly reviewer: string;
+  readonly accepts: ReadonlySet<string>;
 }
 
 function legacyReviewerName(legacy: string | undefined): string {
@@ -220,11 +221,116 @@ function legacyReviewerName(legacy: string | undefined): string {
   return "opencode";
 }
 
+function parseReviewerList(raw: string | undefined): string[] | null {
+  if (!raw) return null;
+  const names = raw.toLowerCase().split(",").filter(Boolean);
+  return names.length > 0 && names.every(name => REVIEWERS.has(name)) ? names : null;
+}
+
+function applyExclusions(tail: string, reviewer: string, allowed: Set<string>): void {
+  for (const match of tail.matchAll(/(?:^|[ \t])--exclude(?:=["']?([a-z,]+)["']?|[ \t]+["']?([a-z,]+)["']?)(?=$|[ \t])/gi)) {
+    const names = parseReviewerList(match[1] ?? match[2]);
+    if (!names) continue;
+    for (const excluded of names) {
+      if (excluded !== reviewer) allowed.delete(excluded);
+    }
+  }
+}
+
+function isCommandSeparator(command: string, index: number): boolean {
+  const ch = command[index]!;
+  if (ch === ";" || ch === "|" || ch === "\n" || ch === ")") return true;
+  if (ch !== "&") return false;
+  const prev = command[index - 1] ?? "";
+  const next = command[index + 1] ?? "";
+  return prev !== ">" && next !== ">" && !/\d/.test(next);
+}
+
+interface TailState {
+  quote: "'" | '"' | null;
+  subDepth: number;
+  out: string;
+}
+
+function consumeBackslash(command: string, index: number, state: TailState): number {
+  const next = command[index + 1];
+  if (next === "\n") {
+    state.out += " ";
+    return 1;
+  }
+  if (next === "\r" && command[index + 2] === "\n") {
+    state.out += " ";
+    return 2;
+  }
+  state.out += command.slice(index, index + 2);
+  return 1;
+}
+
+function stepUnquotedTail(command: string, index: number, state: TailState): number | "stop" {
+  const ch = command[index]!;
+  if (ch === "'" || ch === '"') {
+    state.quote = ch;
+  } else if (ch === "$" && command[index + 1] === "(") {
+    state.subDepth += 1;
+    state.out += "$(";
+    return 1;
+  } else if (ch === ")" && state.subDepth > 0) {
+    state.subDepth -= 1;
+  } else if (state.subDepth === 0 && isCommandSeparator(command, index)) {
+    return "stop";
+  }
+  state.out += ch;
+  return 0;
+}
+
+function stepTailChar(command: string, index: number, state: TailState): number | "stop" {
+  const ch = command[index]!;
+  if (state.quote === "'") {
+    if (ch === "'") state.quote = null;
+    state.out += ch;
+    return 0;
+  }
+  if (ch === "\\" && index + 1 < command.length) return consumeBackslash(command, index, state);
+  if (state.quote === '"') {
+    if (ch === '"') state.quote = null;
+    state.out += ch;
+    return 0;
+  }
+  return stepUnquotedTail(command, index, state);
+}
+
+function sliceCommandTail(command: string, start: number): string {
+  const state: TailState = { quote: null, subDepth: 0, out: "" };
+  for (let i = start; i < command.length; i++) {
+    const step = stepTailChar(command, i, state);
+    if (step === "stop") break;
+    i += step;
+  }
+  return state.out;
+}
+
+function invocationAccepts(command: string, invocationEnd: number, reviewer: string): ReadonlySet<string> {
+  const tail = sliceCommandTail(command, invocationEnd);
+  let allowed: Set<string>;
+  if (reviewer === "auto") {
+    allowed = new Set(REVIEWERS);
+  } else {
+    const fallbackMatch = /(?:^|[ \t])--fallback(?:=["']?([a-z,]+)["']?|[ \t]+["']?([a-z,]+)["']?)?(?=$|[ \t])/i.exec(tail);
+    if (!fallbackMatch) return new Set([reviewer]);
+    const explicit = parseReviewerList(fallbackMatch[1] ?? fallbackMatch[2]);
+    allowed = explicit ? new Set([reviewer, ...explicit]) : new Set(REVIEWERS);
+  }
+  applyExclusions(tail, reviewer, allowed);
+  return allowed;
+}
+
 function findReviewInvocations(command: string): ReviewInvocationMatch[] {
   const matches: ReviewInvocationMatch[] = [];
   for (const match of command.matchAll(REVIEW_CMD_RE)) {
+    const index = match.index ?? 0;
     const reviewer = match[1] ?? legacyReviewerName(match[2]);
-    matches.push({ index: match.index ?? 0, text: match[0], reviewer });
+    const accepts = invocationAccepts(command, index + match[0].length, reviewer);
+    matches.push({ index, text: match[0], reviewer, accepts });
   }
   return matches;
 }
@@ -240,7 +346,7 @@ function targetDirForInvocation(command: string, invocation: ReviewInvocationMat
 /** Extract the effective repository directory for a review command (optionally scoped to `reviewer`). */
 export function extractTargetDir(command: string, cwd: string | null, reviewer?: string): string | null {
   const all = findReviewInvocations(command);
-  const selected = reviewer ? all.filter(item => item.reviewer === reviewer) : all;
+  const selected = reviewer ? all.filter(item => item.accepts.has(reviewer)) : all;
   if (selected.length === 0) return lastCdBefore(command, cwd);
   const resolved = new Set(selected.map(item => targetDirForInvocation(command, item, cwd)));
   return resolved.size === 1 ? [...resolved][0]! : null;
@@ -471,8 +577,8 @@ function registerDeferredLaunch(toolUse: ToolUseRecord, text: string, resultTs: 
   if (taskMatch?.[1]) state.bgTasksById.set(taskMatch[1], { kind: "background", origin: toolUse });
 }
 
-function commandReviewers(command: string): Set<string> {
-  return new Set(findReviewInvocations(command).map(item => item.reviewer));
+function commandMatchesReviewer(command: string, reviewer: string): boolean {
+  return findReviewInvocations(command).some(item => item.accepts.has(reviewer));
 }
 
 function collectBackgroundOrigins(toolUse: ToolUseRecord, state: TranscriptScanState): LinkedLaunch[] {
@@ -502,7 +608,7 @@ function collectCandidateOrigins(toolUse: ToolUseRecord, resultTs: string | null
 }
 
 function selectOriginForReceipt(candidates: readonly LinkedLaunch[], reviewer: string): LinkedLaunch | null {
-  const matching = candidates.filter(candidate => commandReviewers(candidate.origin.command).has(reviewer));
+  const matching = candidates.filter(candidate => commandMatchesReviewer(candidate.origin.command, reviewer));
   const current = matching.filter(candidate => candidate.kind === "current");
   if (current.length === 1) return current[0]!;
   if (matching.length === 1) return matching[0]!;
@@ -519,14 +625,16 @@ function resolveExtractedTimes(
   resultTimestamp: string | null,
   isBackground: boolean,
   receiptDurationMs: number | null,
+  startOffsetMs = 0,
+  deriveFinishFromDuration = false,
 ): { startedIso: string; finishedIso: string; windowEndMs: number; durationMs: number } | null {
   const startRaw = startedAt ?? resultTimestamp;
   if (!startRaw || !Number.isFinite(Date.parse(startRaw))) return null;
-  const startMs = Date.parse(startRaw);
+  const startMs = Date.parse(startRaw) + startOffsetMs;
   const resultMs = resultTimestamp && Number.isFinite(Date.parse(resultTimestamp)) ? Date.parse(resultTimestamp) : startMs;
   const durationMs = receiptDurationMs ?? (isBackground ? 0 : Math.max(0, resultMs - startMs));
-  // For background reviews, derive finishedAt from startedAt + receiptDurationMs rather than the later log-read time.
-  const finishMs = isBackground ? startMs + durationMs : resultMs;
+  // For background reviews or multi-attempt sequential fallback chains, derive finishedAt from startedAt + durationMs.
+  const finishMs = isBackground || deriveFinishFromDuration ? startMs + durationMs : resultMs;
   return {
     startedIso: new Date(startMs).toISOString(),
     finishedIso: new Date(finishMs).toISOString(),
@@ -542,10 +650,12 @@ function buildExtracted(
   precedingText: string,
   resultTimestamp: string | null,
   resolveRepo: (dir: string | null) => string | null,
+  startOffsetMs = 0,
+  deriveFinishFromDuration = false,
 ): ExtractedReview | null {
   const isBackground = linked.kind === "background";
   const effectiveFinish = linked.kind === "background" ? resultTimestamp : (linked.finishTimestamp ?? resultTimestamp);
-  const times = resolveExtractedTimes(linked.origin.timestamp, effectiveFinish, isBackground, receipt.durationMs);
+  const times = resolveExtractedTimes(linked.origin.timestamp, effectiveFinish, isBackground, receipt.durationMs, startOffsetMs, deriveFinishFromDuration);
   if (!times) return null;
   const targetDir = extractTargetDir(linked.origin.command, linked.origin.cwd, receipt.reviewer);
   const sameDir = targetDir !== null && linked.origin.cwd !== null && path.resolve(targetDir) === path.resolve(linked.origin.cwd);
@@ -566,27 +676,45 @@ function buildExtracted(
   };
 }
 
+function recordReceiptSlice(
+  candidates: readonly LinkedLaunch[],
+  slice: string,
+  precedingText: string,
+  multipleReceipts: boolean,
+  offsetByOrigin: Map<string, number>,
+  resultTs: string | null,
+  state: TranscriptScanState,
+): void {
+  const receipt = parseReceiptObject(slice);
+  if (!receipt) {
+    state.invalid += 1;
+    return;
+  }
+  const chosen = selectOriginForReceipt(candidates, receipt.reviewer);
+  if (!chosen) {
+    state.unlinked += 1;
+    return;
+  }
+  const single = findReviewInvocations(chosen.origin.command).length === 1;
+  const startOffsetMs = single ? (offsetByOrigin.get(chosen.origin.id) ?? 0) : 0;
+  const deriveFinish = single && multipleReceipts && receipt.durationMs !== null;
+  const extracted = buildExtracted(chosen, receipt, slice, precedingText, resultTs, state.resolveRepo, startOffsetMs, deriveFinish);
+  if (!extracted) {
+    state.invalid += 1;
+    return;
+  }
+  if (single) offsetByOrigin.set(chosen.origin.id, startOffsetMs + extracted.durationMs);
+  if (!state.byId.has(extracted.id)) state.byId.set(extracted.id, extracted);
+}
+
 function processReceipts(candidates: readonly LinkedLaunch[], text: string, resultTs: string | null, state: TranscriptScanState): void {
+  const slices = findReceiptSlices(text);
+  const offsetByOrigin = new Map<string, number>();
   let prevEnd = 0;
-  for (const { slice, index } of findReceiptSlices(text)) {
+  for (const { slice, index } of slices) {
     const precedingText = text.slice(prevEnd, index);
     prevEnd = index + slice.length;
-    const receipt = parseReceiptObject(slice);
-    if (!receipt) {
-      state.invalid += 1;
-      continue;
-    }
-    const chosen = selectOriginForReceipt(candidates, receipt.reviewer);
-    if (!chosen) {
-      state.unlinked += 1;
-      continue;
-    }
-    const extracted = buildExtracted(chosen, receipt, slice, precedingText, resultTs, state.resolveRepo);
-    if (!extracted) {
-      state.invalid += 1;
-      continue;
-    }
-    if (!state.byId.has(extracted.id)) state.byId.set(extracted.id, extracted);
+    recordReceiptSlice(candidates, slice, precedingText, slices.length > 1, offsetByOrigin, resultTs, state);
   }
 }
 

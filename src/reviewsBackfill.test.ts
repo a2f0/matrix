@@ -593,6 +593,209 @@ describe("reviews backfill", () => {
     });
   });
 
+  test("links review auto and --fallback multi-receipt runs while honoring exclusions, quotes/$(...), continuations, & boundaries, and sequential timing", () => {
+    const root = tempDir("reviews-backfill-auto-fallback");
+    const file = path.join(root, "fallback.jsonl");
+    const bgLog = "/private/tmp/claude-501/s/tasks/bg-fallback.output";
+    const agyFailedReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "agy",
+      model: null,
+      effort: "xhigh",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_A,
+      verdict: null,
+      reason: "quota",
+      durationMs: 12_000,
+    });
+    const claudeOkReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "claude",
+      model: "claude-opus-5-6",
+      effort: "xhigh",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_A,
+      verdict: "CLEAN",
+      durationMs: 45_000,
+    });
+    const autoClaudeReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "claude",
+      model: "claude-opus-5-6",
+      effort: "high",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_B,
+      verdict: "MINOR",
+      durationMs: 30_000,
+    });
+    const excludedAgyReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "agy",
+      model: null,
+      effort: "high",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_B,
+      verdict: "CLEAN",
+      durationMs: 15_000,
+    });
+    const unrelatedCodexReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "codex",
+      model: null,
+      effort: "high",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_C,
+      verdict: "CLEAN",
+      durationMs: 25_000,
+    });
+    const parallelClaudeReceipt = JSON.stringify({
+      event: "review-receipt",
+      reviewer: "claude",
+      model: "claude-opus-5-6",
+      effort: "xhigh",
+      baseCommit: BASE_OID,
+      headCommit: HEAD_C,
+      verdict: "CLEAN",
+      durationMs: 22_000,
+    });
+    writeFileSync(
+      file,
+      jsonl([
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T10:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix",
+          gitBranch: "feat/fallback",
+          message: {
+            content: [
+              {
+                type: "tool_use",
+                id: "tu_fb",
+                name: "Bash",
+                input: {
+                  command:
+                    'bun run agent-tool --repo checkouts/agent-tool review agy high --base "$(git merge-base HEAD origin/main)" \\\n  --fallback --exclude codex',
+                  run_in_background: true,
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T10:00:01.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_fb", content: `Background output: ${bgLog}` }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T10:10:00.000Z",
+          message: { content: [{ type: "tool_use", id: "tu_fb_read", name: "Read", input: { file_path: bgLog } }] },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T10:10:01.000Z",
+          message: {
+            content: [{ type: "tool_result", tool_use_id: "tu_fb_read", content: `${agyFailedReceipt}\n${claudeOkReceipt}\n${unrelatedCodexReceipt}` }],
+          },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T11:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix",
+          gitBranch: "feat/auto",
+          message: {
+            content: [{ type: "tool_use", id: "tu_auto", name: "Bash", input: { command: "bun run agent-tool review auto \\\n  high --exclude agy" } }],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T11:00:35.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_auto", content: `${autoClaudeReceipt}\n${excludedAgyReceipt}` }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T12:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix",
+          message: {
+            content: [{ type: "tool_use", id: "tu_narrow", name: "Bash", input: { command: "bun run agent-tool review agy --fallback opencode" } }],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T12:00:30.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_narrow", content: unrelatedCodexReceipt }] },
+        },
+        {
+          type: "assistant",
+          timestamp: "2026-12-26T13:00:00.000Z",
+          cwd: "/Users/a2f0/github/matrix",
+          message: {
+            content: [
+              {
+                type: "tool_use",
+                id: "tu_par",
+                name: "Bash",
+                input: {
+                  command:
+                    "bun run agent-tool --repo checkouts/agent-tool review auto 2>&1 & bun run agent-tool --repo checkouts/tearleads review codex --fallback --exclude claude & wait",
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: "user",
+          timestamp: "2026-12-26T13:00:30.000Z",
+          message: { content: [{ type: "tool_result", tool_use_id: "tu_par", content: parallelClaudeReceipt }] },
+        },
+      ]),
+    );
+
+    expect(extractTargetDir("bun run agent-tool --repo checkouts/agent-tool review auto", "/Users/a2f0/github/matrix", "claude")).toBe(
+      "/Users/a2f0/github/matrix/checkouts/agent-tool",
+    );
+    expect(
+      extractTargetDir(
+        'bun run agent-tool --repo checkouts/agent-tool review agy --base "$(git merge-base HEAD origin/main)" --fallback',
+        "/Users/a2f0/github/matrix",
+        "claude",
+      ),
+    ).toBe("/Users/a2f0/github/matrix/checkouts/agent-tool");
+    expect(
+      extractTargetDir(
+        "bun run agent-tool --repo checkouts/agent-tool review auto 2>&1 & bun run agent-tool --repo checkouts/tearleads review codex --fallback --exclude claude & wait",
+        "/Users/a2f0/github/matrix",
+        "claude",
+      ),
+    ).toBe("/Users/a2f0/github/matrix/checkouts/agent-tool");
+
+    const parsed = parseTranscriptFile(file, dir => (dir?.includes("agent-tool") ? "a2f0/agent-tool" : "a2f0/matrix"));
+    // Excluded codex (tu_fb), excluded agy (tu_auto), and out-of-list codex (tu_narrow) stay unlinked.
+    expect(parsed.unlinked).toBe(3);
+    expect(parsed.invalid).toBe(0);
+    expect(parsed.reviews).toHaveLength(4);
+    const fbAgy = parsed.reviews.find(r => r.receipt.reviewer === "agy" && r.receipt.headCommit === HEAD_A)!;
+    const fbClaude = parsed.reviews.find(r => r.receipt.reviewer === "claude" && r.receipt.headCommit === HEAD_A)!;
+    const autoClaude = parsed.reviews.find(r => r.receipt.reviewer === "claude" && r.receipt.headCommit === HEAD_B)!;
+    const parClaude = parsed.reviews.find(r => r.receipt.reviewer === "claude" && r.receipt.headCommit === HEAD_C)!;
+    expect(fbAgy).toMatchObject({
+      repo: "a2f0/agent-tool",
+      startedAt: "2026-12-26T10:00:00.000Z",
+      finishedAt: "2026-12-26T10:00:12.000Z",
+      outcome: { status: "failed", reason: "quota" },
+      durationMs: 12_000,
+    });
+    expect(fbClaude).toMatchObject({
+      repo: "a2f0/agent-tool",
+      startedAt: "2026-12-26T10:00:12.000Z",
+      finishedAt: "2026-12-26T10:00:57.000Z",
+      outcome: { status: "reviewed", verdict: "CLEAN" },
+      durationMs: 45_000,
+    });
+    expect(autoClaude).toMatchObject({ repo: "a2f0/matrix", branch: "feat/auto", outcome: { status: "reviewed", verdict: "MINOR" }, durationMs: 30_000 });
+    expect(parClaude).toMatchObject({ repo: "a2f0/agent-tool", outcome: { status: "reviewed", verdict: "CLEAN" }, durationMs: 22_000 });
+  });
+
   test(
     "CLI honors AGENT_TOOL_REVIEWS_DIR and rejects missing or non-directory --source",
     () => {

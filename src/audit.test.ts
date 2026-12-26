@@ -883,6 +883,7 @@ describe("audit", () => {
         "Measure with `bun skills/performance-pass/scripts/perf.ts measure`.",
         "Probe with `sh skills/seo-optimization/scripts/probe.sh example.com`.",
         "Link with `bun run agent-tool skills link --apply`, and check with `agent-tool skills check-links`.",
+        "Fallback with `bunx --bun @a2f0/agent-tool@latest space --ensure 20 --apply`.",
         "",
       ].join("\n"),
     });
@@ -897,6 +898,7 @@ describe("audit", () => {
         "skill-scripts at docs/skills.md:1, docs/skills.md:2, docs/skills.md:3, docs/skills.md:4 (use agent-tool screenshots, space, perf, or seo probe)",
         "skills-link at docs/skills.md:5 (use the managed skills agent-tool skills install --apply writes)",
         "https-insteadof at docs/network.md:1 (use SSH through ssh.github.com:443 (matrix docs/health.md#github-over-ssh))",
+        "agent-tool-unpinned at docs/skills.md:6 (use the checkout's pinned agent-tool (bun run agent-tool or node_modules/.bin/agent-tool))",
       ].join("; "),
     );
   });

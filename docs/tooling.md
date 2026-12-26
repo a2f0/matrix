@@ -626,9 +626,14 @@ model/provider other than the author's. A reviewer listed under
 `review.disabled` in agent-tool's per-user configuration
 (`~/.config/agent-tool/config.json`), for example while its subscription
 lapses, is off in every checkout pinning 0.1.94 or newer, whichever harness
-coordinates: `agent-tool doctor` lists the enabled reviewers and
-`agent-tool review` refuses the rest. The file lives outside every checkout,
-so no audit rule can check it. Change it only at the user's request.
+coordinates: `agent-tool doctor` lists the enabled reviewers, their
+`review.order` preference, and any active local cooldowns, and
+`agent-tool review` refuses disabled reviewers. From 0.1.114 onward,
+`agent-tool review auto` and `--fallback` reuse one pinned snapshot when a
+reviewer hits a quota, auth, availability, or service error while skipping
+cooling-down and self reviewers (recording transient cooldowns locally per
+user). The user config file lives outside every checkout, so no audit rule can
+check it. Change it only at the user's request.
 
 ## Shared skills
 
