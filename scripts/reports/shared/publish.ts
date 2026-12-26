@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { repoName } from "../../../src/manifest";
+import { REPOSITORY } from "./closedSchema";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 
@@ -8,6 +10,49 @@ const ROOT = path.resolve(import.meta.dir, "../../..");
 export function artifactsRoot(env: NodeJS.ProcessEnv = process.env, root: string = ROOT): string {
   const configured = env.MATRIX_ARTIFACTS_DIR?.trim();
   return configured ? path.resolve(configured) : path.resolve(root, "..", "matrix-artifacts");
+}
+
+/** Validate a `--repo` CLI/option value against `owner/name` (rejecting dot-only segments). */
+export function parseRepoArg(repo: string | undefined, fallback: string): string {
+  const value = repo ?? fallback;
+  if (!REPOSITORY.test(value)) throw new Error(`--repo must be owner/name, not '${value}'.`);
+  return value;
+}
+
+function readNamespaceOwner(namespaceDir: string): string | null {
+  const meta = path.join(namespaceDir, "repository.json");
+  if (!existsSync(meta)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(meta, "utf8"));
+  } catch (error) {
+    throw new Error(`Invalid '${meta}': ${error instanceof Error ? error.message : String(error)}; fix it or pass --out explicitly.`);
+  }
+  const repo = typeof parsed === "object" && parsed !== null ? (parsed as { repo?: unknown }).repo : undefined;
+  if (typeof repo !== "string" || !REPOSITORY.test(repo)) {
+    throw new Error(`Invalid '${meta}': missing valid 'repo' field; fix it or pass --out explicitly.`);
+  }
+  return repo;
+}
+
+/**
+ * Resolve the default `<artifactsRoot>/<name>/<file>` path for a repository.
+ * Refuses repositories outside `defaultOwner` (case-sensitive, matching
+ * canonical GitHub `owner/name` keys) or a namespace reserved by a different
+ * `owner/name` in `repository.json`; callers pass `--out` explicitly instead.
+ */
+export function defaultRepoArtifactPath(env: NodeJS.ProcessEnv, repo: string, file: string, defaultOwner = "a2f0"): string {
+  const valid = parseRepoArg(repo, repo);
+  const owner = valid.slice(0, valid.indexOf("/"));
+  if (owner !== defaultOwner) {
+    throw new Error(`--out is required for repositories outside '${defaultOwner}/' (got '${valid}').`);
+  }
+  const namespaceDir = path.join(artifactsRoot(env), repoName(valid));
+  const existingOwner = readNamespaceOwner(namespaceDir);
+  if (existingOwner && existingOwner !== valid) {
+    throw new Error(`Artifacts namespace '${namespaceDir}' belongs to '${existingOwner}', not '${valid}'; pass --out explicitly.`);
+  }
+  return path.join(namespaceDir, file);
 }
 
 /** Replace `targetPath` whole, so a reader never sees a partial file and a failed run keeps the previous one. */

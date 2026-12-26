@@ -263,6 +263,103 @@ describe("audit", () => {
       ".github/workflows/ci.yml": "steps:\n  - run: bun run agent-tool permissions check\n",
     });
     expect(failures(workflow, ["harness-permissions"])).toEqual({});
+
+    const unwired = checkout("unwired", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  test:\n    steps:\n      - run: bun test\n",
+    });
+    expect(failures(unwired, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const transitive = checkout("transitive", {
+      "package.json": JSON.stringify({
+        scripts: {
+          "agents:check": "agent-tool skills check && agent-tool permissions check",
+          check: "agent-tool run-group scripts/testing/verify.json",
+        },
+        devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+      }),
+      "scripts/testing/verify.json": JSON.stringify({ steps: [{ label: "agents", command: ["bun", "run", "agents:check"] }] }),
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: bun run check\n",
+    });
+    expect(failures(transitive, ["harness-permissions"])).toEqual({});
+
+    const runGroupArgv = checkout("run-group-argv", {
+      "package.json": JSON.stringify({
+        scripts: {
+          "agents:check": "agent-tool skills check && agent-tool permissions check",
+          check: "agent-tool run-group scripts/testing/verify.json",
+        },
+        devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+      }),
+      "scripts/testing/verify.json": JSON.stringify({ steps: [{ label: "perms", command: ["bun", "run", "agent-tool", "permissions", "check"] }] }),
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: bun run check\n",
+    });
+    expect(failures(runGroupArgv, ["harness-permissions"])).toEqual({});
+
+    const commented = checkout("commented-out", {
+      ".github/workflows/ci.yml":
+        "name: CI\non: push\njobs:\n  verify:\n    steps:\n      # - run: bun run agents:check\n      - run: |\n          # bun run agent-tool permissions check\n          bun test\n",
+    });
+    expect(failures(commented, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const composite = checkout("composite-action", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - uses: ./.github/actions/verify\n",
+      ".github/actions/verify/action.yml": "name: Verify\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: bun run agents:check\n",
+    });
+    expect(failures(composite, ["harness-permissions"])).toEqual({});
+
+    const preCommit = checkout("pre-commit-route", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: pre-commit run --all-files\n",
+      ".pre-commit-config.yaml": "repos:\n  - repo: local\n    hooks:\n      - id: perms\n        entry: bun run agent-tool permissions check\n",
+    });
+    expect(failures(preCommit, ["harness-permissions"])).toEqual({});
+
+    const shellRoute = checkout("shell-script-route", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: ./scripts/verify.sh\n",
+      "scripts/verify.sh": '#!/usr/bin/env bash\nset -euo pipefail\n. "$REPO_ROOT/scripts/checks/fastChecks.sh"\n',
+      "scripts/checks/fastChecks.sh": "bun run agent-tool permissions check\n",
+    });
+    expect(failures(shellRoute, ["harness-permissions"])).toEqual({});
+
+    const commentedShell = checkout("commented-shell-script", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: ./scripts/verify.sh\n",
+      "scripts/verify.sh": "#!/usr/bin/env bash\n# bun run agent-tool permissions check\necho ok\n",
+    });
+    expect(failures(commentedShell, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const nestedScriptWrongRoot = checkout("nested-script-no-root-shadow", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: ./apps/web/scripts/verify.sh\n",
+      "scripts/verify.sh": "#!/usr/bin/env bash\nbun run agent-tool permissions check\n",
+      "apps/web/scripts/verify.sh": "#!/usr/bin/env bash\necho no-check\n",
+    });
+    expect(failures(nestedScriptWrongRoot, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const nestedScriptActual = checkout("nested-script-actual", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: ./apps/web/scripts/verify.sh\n",
+      "apps/web/scripts/verify.sh": "#!/usr/bin/env bash\nbun run agent-tool permissions check\n",
+    });
+    expect(failures(nestedScriptActual, ["harness-permissions"])).toEqual({});
+
+    const manualOnly = checkout("manual-only-workflow", {
+      ".github/workflows/ci.yml": null,
+      ".github/workflows/manual.yml": "name: Manual\non: workflow_dispatch\njobs:\n  verify:\n    steps:\n      - run: bun run agents:check\n",
+    });
+    expect(failures(manualOnly, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const reusable = checkout("reusable-workflow-route", {
+      ".github/workflows/ci.yml": "name: CI\non: pull_request\njobs:\n  core:\n    uses: ./.github/workflows/core.yml\n",
+      ".github/workflows/core.yml": "name: Core\non: workflow_call\njobs:\n  verify:\n    steps:\n      - run: bun run agents:check\n",
+    });
+    expect(failures(reusable, ["harness-permissions"])).toEqual({});
   });
 
   test("compares the pin with the registry only for remote rules", () => {

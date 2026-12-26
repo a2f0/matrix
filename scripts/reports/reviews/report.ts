@@ -5,10 +5,11 @@ import { git } from "../../../src/git";
 import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
 import { reviewLedgerDir } from "../../../src/reviewSync";
 import { artifactsRoot, writeFileAtomic } from "../shared/publish";
+import { resolveR2PullTarget } from "../shared/r2";
 import { buildPublicReviewsSummary } from "./aggregate";
 import { type FetchRepoPrs, fetchRepoPrsViaGh, type GitHubPrRecord } from "./githubPrs";
 import { loadReviewLedgers, type PairedReviewRun, type RawCarriedEvent } from "./ledger";
-import { defaultReviewsCacheDir, mirrorSummaryToR2, pullReviewsFromR2, type R2PullResult, resolveR2PullTarget } from "./r2Pull";
+import { defaultReviewsCacheDir, mirrorSummaryToR2, pullReviewsFromR2, type R2PullResult } from "./r2Pull";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 const LOOKBACK_SLACK_MS = 7 * 24 * 3_600_000;

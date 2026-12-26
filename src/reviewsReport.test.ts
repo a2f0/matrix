@@ -5,9 +5,10 @@ import path from "node:path";
 import { buildPublicReviewsSummary } from "../scripts/reports/reviews/aggregate";
 import { fetchRepoPrsViaGh, type GitHubPrRecord } from "../scripts/reports/reviews/githubPrs";
 import { loadReviewLedgers } from "../scripts/reports/reviews/ledger";
-import { pullReviewsFromR2, resolveR2PullTarget, scopedCacheDir } from "../scripts/reports/reviews/r2Pull";
+import { pullReviewsFromR2 } from "../scripts/reports/reviews/r2Pull";
 import { defaultReviewsSummaryPath, generateReviewsReport, run as runReportCli } from "../scripts/reports/reviews/report";
 import { assertPublicSummarySafe } from "../scripts/reports/reviews/schema";
+import { resolveR2PullTarget, scopedCacheDir } from "../scripts/reports/shared/r2";
 import { inspectReviewSync } from "./reviewSync";
 
 const directories: string[] = [];
