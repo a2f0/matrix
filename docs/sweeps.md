@@ -134,7 +134,8 @@ ones in recent sweeps. Push gates no longer run tests
 ([push gates](tooling.md#push-gates)), so a delegate's own targeted tests are
 the heavy part, not its pushes. Start the
 longest one first, check `uptime` before starting another, and start a sweep
-with the free disk space `bun run health` asks for.
+with the free disk space `bun run health` asks for. Changes that do not depend
+on a new producer release still ship in parallel while waiting on a producer.
 
 An Android emulator is heavy work on its own: each holds several cores and
 gigabytes of memory beside its delegate's Gradle build. Run at most two at once
@@ -151,7 +152,9 @@ others) and commitlint's 100-column body lines. Its `commit-msg` hook rejects
 a longer message before anything is pushed, so the cost is a rewrite, not a
 failed run. `pr checks --wait` waits up to `merge.checksTimeoutSeconds` from
 `agent-tool.json`; where the checkout's slowest required job takes longer, the
-brief gives a `--timeout` in seconds (at most 86400).
+brief gives a `--timeout` in seconds (at most 86400). When a checkout consumes
+a producer release shipped earlier in the sweep, include the producer's API and
+migration notes in the consumer's brief.
 
 When the shell profile activates mise, as dotfiles' does, mise's hook runs on
 every `cd` and puts global tools such as `~/.bun/bin` back ahead of a

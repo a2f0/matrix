@@ -83,15 +83,16 @@ Before reporting work done, `bun run teardown` must pass.
    and `agent:logs`, and add the [output capture](#output-capture),
    [disk space](#disk-space), and [state machines](#state-machines) sections to
    `AGENTS.md`.
-3. Write `agent-tool.json` from real workflow/job names and title rules. Read
-   both classic protection (`branches/{branch}/protection`) and active branch
-   rulesets (`rules/branches/{branch}`); leave
+3. Write `agent-tool.json` from real workflow/job names and title rules; read
+   classic protection and active branch rulesets per
+   [adoption](docs/tooling.md#adoption-and-validation) and leave
    `merge.requireStrictBaseFreshness` false.
 4. Keep guidance in `AGENTS.md` alone: no `CLAUDE.md`, `GEMINI.md`, or
    `.gemini/` beyond Gemini Code Assist's root `config.yaml` and
-   `styleguide.md` (Claude Code reads `AGENTS.md` by default when no `CLAUDE.md`
-   exists; decline requests to add a `CLAUDE.md` shim). Exclude managed skill
-   directories from checkout linters that reject them.
+   `styleguide.md`. Claude Code reads `AGENTS.md` when no `CLAUDE.md` exists
+   (`instructionFiles` defaults to `claude-md-or-agents-md`); cite that default
+   and decline `CLAUDE.md` shim requests. Exclude managed skill directories from
+   checkout linters that reject them.
 5. Ensure root `.gitignore` lists `.DS_Store` (plain pattern, matching at every
    depth) so Finder metadata never blocks `sync`.
 6. Bring READMEs to the [README rules](#readme-files).
@@ -212,9 +213,10 @@ directories can make delegated agents stop for permission prompts.
    shell variables and repository-owned skills). Start from `bun run audit`
    failures when applicable. When the change does not apply or is already true,
    record `unchanged` and leave the checkout untouched.
-   Dependency sweeps follow `update-dependencies` (or the
-   [plan helper](docs/dependency-upgrades.md#plan-helper-for-checkouts-without-agent-tool)
-   without agent-tool) and keep constraints vs. run evidence per
+   Dependency sweeps follow `update-dependencies` (without agent-tool, run its
+   Terraform plan check through the
+   [plan helper](docs/dependency-upgrades.md#plan-helper-for-checkouts-without-agent-tool))
+   and keep constraints vs. run evidence per
    [dependency maintenance](docs/dependency-upgrades.md#where-information-belongs).
 4. Use one `<type>/<topic>` Conventional Commits branch across the sweep,
    created with `agent-tool branch create <branch> --base <default-branch> --remote origin`
