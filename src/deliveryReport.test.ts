@@ -261,8 +261,21 @@ test("refuses a repository GitHub does not report as public and a summary outsid
   expect(() => assertDeliverySummary(missingType)).toThrow("Missing field 'delivery.totals.types.chore'");
 });
 
-test("defaults to the shared artifacts folder and rejects bad arguments", () => {
+test("defaults to the shared artifacts folder, supports --repo, and rejects bad arguments", () => {
   expect(defaultDeliveryPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" })).toBe("/tmp/store/tearleads/delivery.json");
+  expect(defaultDeliveryPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/balebase")).toBe("/tmp/store/balebase/delivery.json");
   expect(runCli(["--since", "2026-13-45"])).toBe(1);
+  expect(runCli(["--repo", "not-a-repo"])).toBe(1);
   expect(runCli(["extra"])).toBe(1);
+
+  const dir = tempDir("delivery-other-repo-");
+  const outPath = path.join(dir, "out.json");
+  const receipt = generateDeliveryReport({
+    repo: "a2f0/balebase",
+    outPath,
+    now: NOW,
+    fetchPrs: repo => ({ isPrivate: false, prs: repo === "a2f0/balebase" ? allPrs().slice(0, 1) : [] }),
+  });
+  expect(receipt.mergedPrs).toBe(1);
+  expect(JSON.parse(readFileSync(outPath, "utf8")).repo).toBe("a2f0/balebase");
 });

@@ -263,6 +263,26 @@ describe("audit", () => {
       ".github/workflows/ci.yml": "steps:\n  - run: bun run agent-tool permissions check\n",
     });
     expect(failures(workflow, ["harness-permissions"])).toEqual({});
+
+    const unwired = checkout("unwired", {
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  test:\n    steps:\n      - run: bun test\n",
+    });
+    expect(failures(unwired, ["harness-permissions"])).toEqual({
+      "harness-permissions": "no workflow reaches agent-tool permissions check (wire agents:check into CI)",
+    });
+
+    const transitive = checkout("transitive", {
+      "package.json": JSON.stringify({
+        scripts: {
+          "agents:check": "agent-tool skills check && agent-tool permissions check",
+          check: "agent-tool run-group scripts/testing/verify.json",
+        },
+        devDependencies: { "@a2f0/agent-tool": MINIMUM_AGENT_TOOL },
+      }),
+      "scripts/testing/verify.json": JSON.stringify({ steps: [{ label: "agents", command: ["bun", "run", "agents:check"] }] }),
+      ".github/workflows/ci.yml": "name: CI\non: push\njobs:\n  verify:\n    steps:\n      - run: bun run check\n",
+    });
+    expect(failures(transitive, ["harness-permissions"])).toEqual({});
   });
 
   test("compares the pin with the registry only for remote rules", () => {

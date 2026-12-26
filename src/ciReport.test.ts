@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bucketStats, jobStreak, laneShares } from "../scripts/reports/ci/aggregate";
 import { CI_WORKFLOWS, defaultCiTimingsPath, type ExportRequest, generateCiReport, type RemoteStore, run as runCli } from "../scripts/reports/ci/report";
@@ -433,8 +433,11 @@ test("the closed schema rejects added, missing, and retyped fields at every dept
 
 test("defaults to the shared artifacts folder and rejects bad arguments", async () => {
   expect(defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" })).toBe("/tmp/store/tearleads/ci-timings.json");
+  expect(defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/balebase")).toBe("/tmp/store/balebase/ci-timings.json");
   expect(defaultCiTimingsPath({}).endsWith(path.join("matrix-artifacts", "tearleads", "ci-timings.json"))).toBe(true);
   expect(await runCli(["--since", "yesterday"])).toBe(1);
+  expect(await runCli(["--repo", "bad-slug"])).toBe(1);
+  expect(await runCli(["--workflow", "../evil.yml"])).toBe(1);
   expect(await runCli(["extra"])).toBe(1);
   expect(await runCli(["--import", "x.json", "--since", "2026-12-01"])).toBe(1);
   expect(await runCli(["--import", path.join(tempDir("ci-report-"), "missing.json")])).toBe(1);
@@ -450,4 +453,32 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
     process.stderr.write = origWrite;
   }
   expect(errors.join("")).toContain("--r2-env-file requires --mirror-r2.");
+
+  // Generalizing to another public repository discovers .github/workflows/*.yml and scopes R2 keys.
+  const otherDir = tempDir("ci-report-other-");
+  mkdirSync(path.join(otherDir, ".github", "workflows"), { recursive: true });
+  writeFileSync(path.join(otherDir, ".github", "workflows", "ci.yml"), "name: CI\n");
+  const writtenKeys: string[] = [];
+  const otherOut = path.join(otherDir, "ci-timings.json");
+  const otherReceipt = await generateCiReport({
+    repo: "a2f0/balebase",
+    outPath: otherOut,
+    cacheDir: path.join(otherDir, "cache"),
+    repoDir: otherDir,
+    now: NOW,
+    isPublic: repo => repo === "a2f0/balebase",
+    runExport: request => exportOf(request.workflow, [ciRun(1, "2026-12-14T10:00:00Z")], { repo: "a2f0/balebase" }),
+    remote: {
+      prefix: "metrics",
+      store: {
+        read: async () => null,
+        write: async key => {
+          writtenKeys.push(key);
+        },
+      },
+    },
+  });
+  expect(otherReceipt.workflows.map(item => item.workflow)).toEqual(["ci.yml"]);
+  expect(writtenKeys).toEqual(["metrics/ci-timings/v1/a2f0/balebase/ci.yml.json", "metrics/ci-timings/v1/a2f0/balebase/ci-timings.json"]);
+  expect(JSON.parse(readFileSync(otherOut, "utf8")).repo).toBe("a2f0/balebase");
 });

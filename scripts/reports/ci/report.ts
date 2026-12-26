@@ -1,13 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { runGh } from "../../../src/gh";
-import { checkoutPath } from "../../../src/manifest";
+import { checkoutPath, repoName } from "../../../src/manifest";
 import { isDate } from "../contributions/history";
-import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../reviews/r2Pull";
+import { REPOSITORY } from "../shared/closedSchema";
 import { artifactsRoot, writeFileAtomic } from "../shared/publish";
+import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../shared/r2";
 import { buildCiTimingsSummary, type CiWorkflowConfig } from "./aggregate";
 import { assertCiTimingsSummary } from "./schema";
 import {
@@ -25,7 +26,8 @@ import {
 } from "./store";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
-const CI_REPO = "a2f0/tearleads";
+const DEFAULT_CI_REPO = "a2f0/tearleads";
+const WORKFLOW_FILE = /^[A-Za-z0-9_.-]{1,100}\.ya?ml$/;
 /** GitHub keeps Actions runs for 90 days; the first run reads all of them. */
 const RETENTION_DAYS = 90;
 /** Later runs read again from a week before the newest stored run, for re-runs and runs that were in progress. */
@@ -33,7 +35,7 @@ const LOOKBACK_DAYS = 7;
 const RECENT_DAYS = 28;
 
 /**
- * The tearleads workflows the report covers. `core.yml` and
+ * The default Tearleads workflows the report covers. `core.yml` and
  * `protocol-models.yml` are reusable workflows that `ci.yml` calls (their
  * jobs appear there as `core / ...` lanes), so their own runs are only manual
  * dispatches.
@@ -47,16 +49,18 @@ export const CI_WORKFLOWS: readonly CiWorkflowConfig[] = [
 
 const USAGE = `Usage: bun run ci:report [options]
 
-Merge \`agent-tool ci timings --json\` exports of ${CI_REPO}'s workflows
-(${CI_WORKFLOWS.map(config => config.workflow).join(", ")}) into a private run store, keyed by run id and
+Merge \`agent-tool ci timings --json\` exports of a public repository's workflows
+(default: ${DEFAULT_CI_REPO}'s ${CI_WORKFLOWS.map(config => config.workflow).join(", ")}) into a private run store, keyed by run id and
 attempt, so history outlives GitHub's ${RETENTION_DAYS}-day retention, and write the
 closed-schema aggregate summary ci-timings.json outside Git. The first run
 reads the whole retention window (about an hour of GitHub reads); later runs
 read from a week before the newest stored run.
 
 Options:
-  --out <file>          Summary path (default: $MATRIX_ARTIFACTS_DIR/tearleads/ci-timings.json or ../matrix-artifacts/tearleads/ci-timings.json)
-  --repo-dir <dir>      A ${CI_REPO} clone agent-tool reads GitHub from (default: its matrix checkout)
+  --repo <owner/name>   Target GitHub repository (default: ${DEFAULT_CI_REPO})
+  --workflow <file>     Workflow filename to include, repeatable (default: tearleads presets, or .github/workflows/*.yml in --repo-dir)
+  --out <file>          Summary path (default: $MATRIX_ARTIFACTS_DIR/<name>/ci-timings.json or ../matrix-artifacts/<name>/ci-timings.json)
+  --repo-dir <dir>      A local clone agent-tool reads GitHub from (default: its matrix checkout)
   --cache-dir <dir>     Private run store directory (default: $XDG_STATE_HOME/matrix/ci-timings or ~/.local/state/matrix/ci-timings)
   --since <YYYY-MM-DD>  Read runs created on or after this UTC day instead of the incremental default
   --import <file>       Merge a saved export instead of exporting from GitHub (repeatable; the public check still asks GitHub)
@@ -66,7 +70,7 @@ Options:
   --help                Show this help
 `;
 
-export type { RemoteStore } from "../reviews/r2Pull";
+export type { RemoteStore } from "../shared/r2";
 
 export interface ExportRequest {
   readonly workflow: string;
@@ -77,6 +81,8 @@ export interface ExportRequest {
 }
 
 export interface CiReportOptions {
+  readonly repo?: string;
+  readonly workflows?: readonly CiWorkflowConfig[];
   readonly outPath: string;
   readonly cacheDir: string;
   readonly repoDir: string;
@@ -104,8 +110,8 @@ export interface CiReportReceipt {
   readonly mirroredKeys: readonly string[];
 }
 
-export function defaultCiTimingsPath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(artifactsRoot(env), "tearleads", "ci-timings.json");
+export function defaultCiTimingsPath(env: NodeJS.ProcessEnv = process.env, repo: string = DEFAULT_CI_REPO): string {
+  return path.join(artifactsRoot(env), repoName(repo), "ci-timings.json");
 }
 
 function defaultCiCacheDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -114,8 +120,39 @@ function defaultCiCacheDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(base, "matrix", "ci-timings");
 }
 
-const storeFile = (cacheDir: string, workflow: string): string => path.join(cacheDir, CI_REPO, `${workflow}.json`);
-const remoteKey = (prefix: string, name: string): string => `${prefix ? `${prefix}/` : ""}ci-timings/v1/${CI_REPO}/${name}`;
+const storeFile = (cacheDir: string, repo: string, workflow: string): string => path.join(cacheDir, repo, `${workflow}.json`);
+const remoteKey = (prefix: string, repo: string, name: string): string => `${prefix ? `${prefix}/` : ""}ci-timings/v1/${repo}/${name}`;
+
+function validRepo(repo: string | undefined): string {
+  const value = repo ?? DEFAULT_CI_REPO;
+  if (!REPOSITORY.test(value)) throw new Error(`--repo must be owner/name, not '${value}'.`);
+  return value;
+}
+
+function discoverWorkflows(repoDir: string, repo: string): readonly CiWorkflowConfig[] {
+  const dir = path.join(repoDir, ".github", "workflows");
+  if (!existsSync(dir)) throw new Error(`No workflows found in ${dir}; pass --workflow <file> for ${repo}.`);
+  const files = readdirSync(dir)
+    .filter(name => WORKFLOW_FILE.test(name))
+    .sort();
+  if (files.length === 0) throw new Error(`No workflows found in ${dir}; pass --workflow <file> for ${repo}.`);
+  return files.map(workflow => ({ workflow, gate: null, streakJobs: [] }));
+}
+
+function resolveWorkflowConfigs(repo: string, repoDir: string, explicit: readonly CiWorkflowConfig[] | undefined): readonly CiWorkflowConfig[] {
+  if (explicit && explicit.length > 0) return explicit;
+  if (repo === DEFAULT_CI_REPO) return CI_WORKFLOWS;
+  return discoverWorkflows(repoDir, repo);
+}
+
+function parseWorkflowFlags(names: readonly string[] | undefined): CiWorkflowConfig[] | undefined {
+  if (!names || names.length === 0) return undefined;
+  const unique = [...new Set(names)];
+  for (const name of unique) {
+    if (!WORKFLOW_FILE.test(name)) throw new Error(`--workflow must be a workflow filename such as 'ci.yml', not '${name}'.`);
+  }
+  return unique.map(workflow => CI_WORKFLOWS.find(config => config.workflow === workflow) ?? { workflow, gate: null, streakJobs: [] });
+}
 
 /** Run the pinned agent-tool's export in a clone of the repository, since it reads GitHub through that clone's `gh` context. */
 function runAgentToolExport(request: ExportRequest): string {
@@ -138,61 +175,70 @@ function repositoryIsPublic(repo: string): boolean {
   return view.isPrivate === false;
 }
 
-function readImports(files: readonly string[]): TimingsExport[] {
-  return files.map(file => parseTimingsExport(readFileSync(file, "utf8"), CI_REPO, file));
+function readImports(files: readonly string[], repo: string): TimingsExport[] {
+  return files.map(file => parseTimingsExport(readFileSync(file, "utf8"), repo, file));
 }
 
-async function withRemote(store: RunStore, options: CiReportOptions): Promise<RunStore> {
+async function withRemote(store: RunStore, repo: string, options: CiReportOptions): Promise<RunStore> {
   if (!options.remote) return store;
-  const text = await options.remote.store.read(remoteKey(options.remote.prefix, `${store.workflow}.json`));
+  const text = await options.remote.store.read(remoteKey(options.remote.prefix, repo, `${store.workflow}.json`));
   if (text === null) return store;
-  const remote = parseRunStore(text, CI_REPO, store.workflow, `R2 ${store.workflow}.json`);
+  const remote = parseRunStore(text, repo, store.workflow, `R2 ${store.workflow}.json`);
   return { ...store, pendingSince: earlierDay(remote.pendingSince, store.pendingSince), runs: mergeRuns(remote.runs, store.runs) };
 }
 
-function fetchExports(config: CiWorkflowConfig, store: RunStore, options: CiReportOptions, now: Date): { since: string; exports: TimingsExport[] } {
+function fetchExports(
+  config: CiWorkflowConfig,
+  repo: string,
+  store: RunStore,
+  options: CiReportOptions,
+  now: Date,
+): { since: string; exports: TimingsExport[] } {
   const since = options.since ?? nextSince(store, now, RETENTION_DAYS, LOOKBACK_DAYS);
   const runExport = options.runExport ?? runAgentToolExport;
   const text = runExport({ workflow: config.workflow, gate: config.gate, since, turboCache: options.turboCache ?? false, repoDir: options.repoDir });
-  return { since, exports: [parseTimingsExport(text, CI_REPO, `agent-tool export of ${config.workflow}`)] };
+  return { since, exports: [parseTimingsExport(text, repo, `agent-tool export of ${config.workflow}`)] };
 }
 
 async function updateStore(
   config: CiWorkflowConfig,
+  repo: string,
   imports: readonly TimingsExport[] | null,
   options: CiReportOptions,
   now: Date,
 ): Promise<{ store: RunStore; receipt: CiWorkflowReceipt }> {
-  const local = readRunStore(storeFile(options.cacheDir, config.workflow), CI_REPO, config.workflow);
-  const stored = await withRemote(local, options);
-  const fetched = imports ? { since: null, exports: imports.filter(item => item.workflow === config.workflow) } : fetchExports(config, stored, options, now);
+  const local = readRunStore(storeFile(options.cacheDir, repo, config.workflow), repo, config.workflow);
+  const stored = await withRemote(local, repo, options);
+  const fetched = imports
+    ? { since: null, exports: imports.filter(item => item.workflow === config.workflow) }
+    : fetchExports(config, repo, stored, options, now);
   const incoming = fetched.exports.flatMap(item => item.runs);
   const pendingSince = fetched.exports.reduce(
     (pending, item) => pendingAfter(pending, item.since, item.complete),
     livePending(stored.pendingSince, now, RETENTION_DAYS),
   );
   const store: RunStore = { ...stored, pendingSince, runs: mergeRuns(stored.runs, incoming) };
-  writeFileAtomic(storeFile(options.cacheDir, config.workflow), serializeRunStore(store), 0o600);
+  writeFileAtomic(storeFile(options.cacheDir, repo, config.workflow), serializeRunStore(store), 0o600);
   const complete = fetched.exports.every(item => item.complete);
   if (!complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
   return { store, receipt: { workflow: config.workflow, since: fetched.since, fetchedRuns: incoming.length, complete, storedRuns: store.runs.length } };
 }
 
-function checkImports(imports: readonly TimingsExport[]): void {
-  const known = new Set(CI_WORKFLOWS.map(config => config.workflow));
+function checkImports(imports: readonly TimingsExport[], workflows: readonly CiWorkflowConfig[]): void {
+  const known = new Set(workflows.map(config => config.workflow));
   const unknown = imports.find(item => !known.has(item.workflow));
   if (unknown) throw new Error(`An imported export covers ${unknown.workflow}, which ci:report does not track.`);
 }
 
-async function mirror(options: CiReportOptions, stores: readonly RunStore[], summaryText: string): Promise<string[]> {
+async function mirror(options: CiReportOptions, repo: string, stores: readonly RunStore[], summaryText: string): Promise<string[]> {
   if (!options.remote) return [];
   const keys: string[] = [];
   for (const store of stores) {
-    const key = remoteKey(options.remote.prefix, `${store.workflow}.json`);
+    const key = remoteKey(options.remote.prefix, repo, `${store.workflow}.json`);
     await options.remote.store.write(key, serializeRunStore(store));
     keys.push(key);
   }
-  const summaryKey = remoteKey(options.remote.prefix, "ci-timings.json");
+  const summaryKey = remoteKey(options.remote.prefix, repo, "ci-timings.json");
   await options.remote.store.write(summaryKey, summaryText);
   return [...keys, summaryKey];
 }
@@ -202,18 +248,21 @@ export async function generateCiReport(options: CiReportOptions): Promise<CiRepo
   if (options.imports?.length && (options.since || options.turboCache)) {
     throw new Error("--import merges saved exports as they are; it cannot take --since or --turbo-cache.");
   }
-  if (!(options.isPublic ?? repositoryIsPublic)(CI_REPO)) throw new Error(`Refusing to publish CI timings: GitHub does not report ${CI_REPO} as public.`);
+  const repo = validRepo(options.repo);
+  const workflows = resolveWorkflowConfigs(repo, options.repoDir, options.workflows);
+  if (!(options.isPublic ?? repositoryIsPublic)(repo)) throw new Error(`Refusing to publish CI timings: GitHub does not report ${repo} as public.`);
   const now = options.now ?? new Date();
-  const imports = options.imports?.length ? readImports(options.imports) : null;
-  if (imports) checkImports(imports);
+  const imports = options.imports?.length ? readImports(options.imports, repo) : null;
+  if (imports) checkImports(imports, workflows);
   const updated = [];
-  for (const config of CI_WORKFLOWS) updated.push({ config, ...(await updateStore(config, imports, options, now)) });
-  const summary = buildCiTimingsSummary(CI_REPO, updated, now, RECENT_DAYS);
+  for (const config of workflows) updated.push({ config, ...(await updateStore(config, repo, imports, options, now)) });
+  const summary = buildCiTimingsSummary(repo, updated, now, RECENT_DAYS);
   assertCiTimingsSummary(summary);
   const text = `${JSON.stringify(summary, null, 2)}\n`;
   writeFileAtomic(options.outPath, text);
   const mirroredKeys = await mirror(
     options,
+    repo,
     updated.map(item => item.store),
     text,
   );
@@ -241,6 +290,8 @@ async function runInner(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
+      repo: { type: "string" },
+      workflow: { type: "string", multiple: true },
       out: { type: "string" },
       "repo-dir": { type: "string" },
       "cache-dir": { type: "string" },
@@ -263,9 +314,12 @@ async function runInner(argv: string[]): Promise<number> {
     throw new Error("--import merges saved exports as they are; it cannot take --since or --turbo-cache.");
   const missing = values.import?.find(file => !existsSync(file));
   if (missing) throw new Error(`--import file not found: '${missing}'.`);
+  const repo = validRepo(values.repo);
   const receipt = await generateCiReport({
-    outPath: resolved(values.out) ?? defaultCiTimingsPath(),
-    repoDir: resolved(values["repo-dir"]) ?? checkoutPath(ROOT, CI_REPO),
+    repo,
+    workflows: parseWorkflowFlags(values.workflow),
+    outPath: resolved(values.out) ?? defaultCiTimingsPath(process.env, repo),
+    repoDir: resolved(values["repo-dir"]) ?? checkoutPath(ROOT, repo),
     cacheDir: resolved(values["cache-dir"]) ?? defaultCiCacheDir(),
     since: validSince(values.since),
     imports: (values.import ?? []).map(file => path.resolve(file)),

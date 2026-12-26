@@ -414,6 +414,55 @@ function forwardedScript(source: string): string | undefined {
   return /^(?:\.\.(?:\/|$)|\/)/.test(target) ? undefined : target;
 }
 
+const RUN_SCRIPT_PATTERNS = [/\bbun(?:[ \t]+--bun)?[ \t]+run(?:[ \t]+--silent)?[ \t]+([A-Za-z0-9:._-]+)/g, /"run"\s*,\s*"([A-Za-z0-9:._-]+)"/g] as const;
+const LOCAL_SCRIPT_FILE = /\b(scripts\/[A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))\b/g;
+
+function extractScriptRefs(text: string): string[] {
+  const names: string[] = [];
+  for (const pattern of RUN_SCRIPT_PATTERNS) {
+    for (const match of text.matchAll(pattern)) if (match[1]) names.push(match[1]);
+  }
+  return names;
+}
+
+function extractFileRefs(text: string): string[] {
+  const files: string[] = [];
+  for (const match of text.matchAll(LOCAL_SCRIPT_FILE)) if (match[1]) files.push(match[1]);
+  if (/\bpre-commit\b/.test(text)) files.push(".pre-commit-config.yaml");
+  return files;
+}
+
+function enqueueScriptRefs(checkout: Checkout, text: string, seenScripts: Set<string>, queue: string[]): void {
+  for (const name of extractScriptRefs(text)) {
+    if (seenScripts.has(name)) continue;
+    seenScripts.add(name);
+    const body = checkout.scripts[name];
+    if (typeof body === "string") queue.push(body);
+  }
+}
+
+function enqueueFileRefs(checkout: Checkout, text: string, seenFiles: Set<string>, queue: string[]): void {
+  for (const file of extractFileRefs(text)) {
+    if (seenFiles.has(file)) continue;
+    seenFiles.add(file);
+    const content = checkout.read(file);
+    if (content !== undefined) queue.push(content);
+  }
+}
+
+/** Whether any GitHub Actions workflow reaches `permissions check` directly or via package scripts, run-groups, pre-commit, or local scripts. */
+function workflowReachesPermissionsCheck(checkout: Checkout): boolean {
+  const queue = workflows(checkout);
+  const seenScripts = new Set<string>();
+  const seenFiles = new Set<string>();
+  for (let current = queue.shift(); current !== undefined; current = queue.shift()) {
+    if (/\bpermissions\s+check\b/.test(current)) return true;
+    enqueueScriptRefs(checkout, current, seenScripts, queue);
+    enqueueFileRefs(checkout, current, seenFiles, queue);
+  }
+  return false;
+}
+
 export const RULES: readonly Rule[] = [
   {
     id: "script-relative-paths",
@@ -643,7 +692,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     id: "harness-permissions",
-    summary: "Generated harness permission rules, checked wherever managed skills are",
+    summary: "Generated harness permission rules, checked in CI wherever managed skills are",
     source: "docs/tooling.md#harness-permissions",
     check: checkout => {
       if (isProducer(checkout)) return skip("runs its source CLI, which the generated rules do not name");
@@ -655,8 +704,12 @@ export const RULES: readonly Rule[] = [
         found.push(".agent-tool-permissions.json is not a JSON object; run agent-tool permissions install --apply");
       }
       const script = checkout.scripts["agents:check"];
-      if (!(typeof script === "string" && script.includes("permissions check")) && !workflows(checkout).some(text => text.includes("permissions check"))) {
+      const hasScript = typeof script === "string" && script.includes("permissions check");
+      const inCi = workflowReachesPermissionsCheck(checkout);
+      if (!hasScript && !inCi) {
         found.push("neither the agents:check script nor a workflow runs agent-tool permissions check");
+      } else if (!inCi) {
+        found.push("no workflow reaches agent-tool permissions check (wire agents:check into CI)");
       }
       return problems(found);
     },

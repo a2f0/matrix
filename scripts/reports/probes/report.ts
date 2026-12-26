@@ -4,8 +4,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { checkoutPath } from "../../../src/manifest";
-import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../reviews/r2Pull";
 import { artifactsRoot, writeFileAtomic } from "../shared/publish";
+import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../shared/r2";
 import { mergeNightlyProbesHistories } from "./merge";
 import {
   assertNightlyProbesHistory,
@@ -39,7 +39,7 @@ Options:
   -h, --help            Show this help
 `;
 
-export type { RemoteStore } from "../reviews/r2Pull";
+export type { RemoteStore } from "../shared/r2";
 
 export interface CollectorRequest {
   readonly repoDir: string;
