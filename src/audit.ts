@@ -418,7 +418,8 @@ const RUN_SCRIPT_PATTERNS = [
   /\bbun(?:[ \t]+--bun)?[ \t]+run(?:[ \t]+--silent)?[ \t]+([A-Za-z0-9:._-]+)/g,
   /"run"\s*,\s*(?:"--silent"\s*,\s*)?"([A-Za-z0-9:._-]+)"/g,
 ] as const;
-const LOCAL_SCRIPT_FILE = /\b(scripts\/[A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))\b/g;
+const LOCAL_SCRIPT_FILE =
+  /(?:^|[\s"'`(=;])(?:\.\/|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})\/)?((?:[A-Za-z0-9_.-]+\/)*scripts\/[A-Za-z0-9_./-]+\.(?:json|sh|bash|ts|mts|js|mjs))(?=[\s"'`);&|]|$)/g;
 
 const stripHashComments = (text: string): string =>
   text
@@ -439,54 +440,73 @@ function stripFileComments(file: string, content: string): string {
 
 const runsPermissionsCheck = (text: string): boolean => /\bpermissions\s+check\b/.test(text) || /["'`]permissions["'`]\s*,\s*["'`]check["'`]/.test(text);
 
-function collectYamlSteps(steps: unknown, runs: string[], actions: string[]): void {
+function workflowRunsOnCiEvents(parsed: Record<string, unknown>): boolean {
+  const on = "on" in parsed ? parsed.on : parsed.true;
+  if (on === undefined) return true;
+  if (typeof on === "string") return on === "push" || on === "pull_request";
+  if (Array.isArray(on)) return on.includes("push") || on.includes("pull_request");
+  const events = object(on);
+  return events !== undefined && ("push" in events || "pull_request" in events);
+}
+
+function collectYamlSteps(steps: unknown, runs: string[], usesRefs: string[]): void {
   if (!Array.isArray(steps)) return;
   for (const item of steps) {
     const step = object(item);
     if (!step) continue;
     if (typeof step.run === "string") runs.push(stripHashComments(step.run));
-    if (typeof step.uses === "string" && step.uses.startsWith("./")) actions.push(step.uses);
+    if (typeof step.uses === "string" && step.uses.startsWith("./")) usesRefs.push(step.uses);
   }
 }
 
-function extractYamlCommands(raw: string): { runs: string[]; actions: string[] } {
+function collectWorkflowJobs(jobs: Record<string, unknown>, runs: string[], usesRefs: string[]): void {
+  for (const job of Object.values(jobs)) {
+    const rec = object(job);
+    if (!rec) continue;
+    if (typeof rec.uses === "string" && rec.uses.startsWith("./")) usesRefs.push(rec.uses);
+    collectYamlSteps(rec.steps, runs, usesRefs);
+  }
+}
+
+function extractYamlCommands(raw: string, requireCiTrigger: boolean): { runs: string[]; usesRefs: string[] } {
   const runs: string[] = [];
-  const actions: string[] = [];
+  const usesRefs: string[] = [];
   try {
     const parsed = object(Bun.YAML.parse(raw));
-    const jobs = object(parsed?.jobs);
-    if (jobs) for (const job of Object.values(jobs)) collectYamlSteps(object(job)?.steps, runs, actions);
-    collectYamlSteps(object(parsed?.runs)?.steps, runs, actions);
-    collectYamlSteps(parsed?.steps, runs, actions);
-    return { runs, actions };
+    if (!parsed || (requireCiTrigger && !workflowRunsOnCiEvents(parsed))) return { runs, usesRefs };
+    const jobs = object(parsed.jobs);
+    if (jobs) collectWorkflowJobs(jobs, runs, usesRefs);
+    collectYamlSteps(object(parsed.runs)?.steps, runs, usesRefs);
+    collectYamlSteps(parsed.steps, runs, usesRefs);
+    return { runs, usesRefs };
   } catch {
     // Malformed YAML: fall back to active single-line `run:` directives only (ignoring `#` comment lines).
     for (const line of raw.split("\n")) {
       const match = /^\s*(?:-\s*)?run:\s*(.+)$/.exec(line);
       if (match?.[1]) runs.push(match[1]);
     }
-    return { runs, actions };
+    return { runs, usesRefs };
   }
 }
 
-function resolveLocalAction(checkout: Checkout, uses: string): string | undefined {
+function resolveLocalUses(checkout: Checkout, uses: string): string | undefined {
   const normalized = path.posix.normalize(uses.replace(/^\.\//, "").replace(/\/+$/, ""));
-  if (!normalized || normalized === "." || normalized.startsWith("..")) return undefined;
+  if (!normalized || normalized === "." || normalized.startsWith("..") || normalized.startsWith("/")) return undefined;
   const candidates = /\.ya?ml$/i.test(normalized) ? [normalized] : [`${normalized}/action.yml`, `${normalized}/action.yaml`];
   return candidates.find(file => checkout.read(file) !== undefined);
 }
 
-function enqueueLocalActions(checkout: Checkout, usesList: readonly string[], seenActions: Set<string>, queue: string[]): void {
+function enqueueLocalUses(checkout: Checkout, usesList: readonly string[], seenUses: Set<string>, queue: string[]): void {
   const pending = [...usesList];
   for (let uses = pending.shift(); uses !== undefined; uses = pending.shift()) {
-    const file = resolveLocalAction(checkout, uses);
-    if (!file || seenActions.has(file)) continue;
-    seenActions.add(file);
+    const file = resolveLocalUses(checkout, uses);
+    if (!file || seenUses.has(file)) continue;
+    seenUses.add(file);
     const content = checkout.read(file);
     if (content === undefined) continue;
-    const extracted = extractYamlCommands(content);
+    const extracted = extractYamlCommands(content, false);
     queue.push(...extracted.runs);
-    pending.push(...extracted.actions);
+    pending.push(...extracted.usesRefs);
   }
 }
 
@@ -498,9 +518,17 @@ function extractScriptRefs(text: string): string[] {
   return names;
 }
 
+function normalizeRelativeFile(raw: string): string | undefined {
+  const normalized = path.posix.normalize(raw);
+  return !normalized || normalized === "." || normalized.startsWith("..") || normalized.startsWith("/") ? undefined : normalized;
+}
+
 function extractFileRefs(text: string): string[] {
   const files: string[] = [];
-  for (const match of text.matchAll(LOCAL_SCRIPT_FILE)) if (match[1]) files.push(match[1]);
+  for (const match of text.matchAll(LOCAL_SCRIPT_FILE)) {
+    const file = match[1] ? normalizeRelativeFile(match[1]) : undefined;
+    if (file) files.push(file);
+  }
   if (/\bpre-commit\b/.test(text)) files.push(".pre-commit-config.yaml");
   return files;
 }
@@ -523,14 +551,14 @@ function enqueueFileRefs(checkout: Checkout, text: string, seenFiles: Set<string
   }
 }
 
-/** Whether any GitHub Actions workflow reaches `permissions check` directly or via composite actions, package scripts, run-groups, pre-commit, or local scripts. */
+/** Whether any push/PR GitHub Actions workflow reaches `permissions check` directly or via reusable workflows, composite actions, package scripts, run-groups, pre-commit, or local scripts. */
 function workflowReachesPermissionsCheck(checkout: Checkout): boolean {
   const queue: string[] = [];
-  const seenActions = new Set<string>();
+  const seenUses = new Set<string>();
   for (const raw of workflows(checkout)) {
-    const extracted = extractYamlCommands(raw);
+    const extracted = extractYamlCommands(raw, true);
     queue.push(...extracted.runs);
-    enqueueLocalActions(checkout, extracted.actions, seenActions, queue);
+    enqueueLocalUses(checkout, extracted.usesRefs, seenUses, queue);
   }
   const seenScripts = new Set<string>();
   const seenFiles = new Set<string>();

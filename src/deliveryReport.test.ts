@@ -307,4 +307,36 @@ test("defaults to the shared artifacts folder, supports --repo, omits untracked 
   });
   expect(liveReceipt).toMatchObject({ trafficDays: 3, liveTrafficDays: 3 });
   expect(JSON.parse(readFileSync(liveOut, "utf8")).traffic.daily.map((d: { date: string }) => d.date)).toEqual(["2026-12-07", "2026-12-08", "2026-12-09"]);
+
+  // A repository added partway through views.json drops earlier stored days instead of fabricating zero-view history, while keeping quiet days after its first appearance.
+  const partialTrafficFile = path.join(dir, "partial-views.json");
+  writeFileSync(
+    partialTrafficFile,
+    serializeTraffic({
+      schemaVersion: 1,
+      asOf: "2026-12-12T12:00:00.000Z",
+      days: {
+        "2026-12-01": { [REPO]: { views: 10, uniques: 2 } },
+        "2026-12-02": { [REPO]: { views: 8, uniques: 2 } },
+        "2026-12-10": { "a2f0/balebase": { views: 7, uniques: 3 } },
+        "2026-12-11": {},
+        "2026-12-12": { "a2f0/balebase": { views: 4, uniques: 2 } },
+      },
+    }),
+  );
+  const partialOut = path.join(dir, "partial.json");
+  const partialReceipt = generateDeliveryReport({
+    repo: "a2f0/balebase",
+    outPath: partialOut,
+    trafficFile: partialTrafficFile,
+    liveTraffic: false,
+    now: NOW,
+    fetchPrs: () => ({ isPrivate: false, prs: [] }),
+  });
+  expect(partialReceipt).toMatchObject({ trafficDays: 3, liveTrafficDays: 0 });
+  expect(JSON.parse(readFileSync(partialOut, "utf8")).traffic.daily).toEqual([
+    { date: "2026-12-10", views: 7, uniques: 3 },
+    { date: "2026-12-11", views: 0, uniques: 0 },
+    { date: "2026-12-12", views: 4, uniques: 2 },
+  ]);
 });

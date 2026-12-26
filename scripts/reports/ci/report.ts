@@ -163,11 +163,13 @@ function assertSafeWorkflowSubset(
 ): void {
   if (!selected || selected.length === 0) return;
   const full = repo === DEFAULT_CI_REPO ? CI_WORKFLOWS.map(config => config.workflow) : listLocalWorkflowFiles(repoDir);
-  if (!full) return;
   const selectedSet = new Set(selected.map(config => config.workflow));
-  if (!full.some(workflow => !selectedSet.has(workflow))) return;
-  if (mirrorR2) throw new Error(`--mirror-r2 cannot be combined with a partial --workflow subset for ${repo}.`);
-  if (!hasExplicitOut) throw new Error(`--workflow selects a subset of ${repo}'s workflows; pass --out so the default ci-timings.json is not overwritten.`);
+  const verifiedFull = full !== null && !full.some(workflow => !selectedSet.has(workflow));
+  if (verifiedFull) return;
+  if (mirrorR2) throw new Error(`--mirror-r2 cannot be combined with a partial or unverified --workflow set for ${repo}.`);
+  if (!hasExplicitOut) {
+    throw new Error(`--workflow selects a subset (or unverified set) of ${repo}'s workflows; pass --out so the default ci-timings.json is not overwritten.`);
+  }
 }
 
 /** Run the pinned agent-tool's export in a clone of the repository, since it reads GitHub through that clone's `gh` context. */

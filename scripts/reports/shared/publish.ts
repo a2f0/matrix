@@ -22,29 +22,34 @@ export function parseRepoArg(repo: string | undefined, fallback: string): string
 function readNamespaceOwner(namespaceDir: string): string | null {
   const meta = path.join(namespaceDir, "repository.json");
   if (!existsSync(meta)) return null;
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(readFileSync(meta, "utf8")) as { repo?: unknown };
-    return typeof parsed?.repo === "string" ? parsed.repo : null;
-  } catch {
-    return null;
+    parsed = JSON.parse(readFileSync(meta, "utf8"));
+  } catch (error) {
+    throw new Error(`Invalid '${meta}': ${error instanceof Error ? error.message : String(error)}; fix it or pass --out explicitly.`);
   }
+  const repo = typeof parsed === "object" && parsed !== null ? (parsed as { repo?: unknown }).repo : undefined;
+  if (typeof repo !== "string" || !REPOSITORY.test(repo)) {
+    throw new Error(`Invalid '${meta}': missing valid 'repo' field; fix it or pass --out explicitly.`);
+  }
+  return repo;
 }
 
 /**
  * Resolve the default `<artifactsRoot>/<name>/<file>` path for a repository.
- * Refuses repositories outside `defaultOwner` (or a namespace reserved by a
- * different `owner/name` in `repository.json`) so two owners never overwrite
- * each other's default feed; callers pass `--out` explicitly instead.
+ * Refuses repositories outside `defaultOwner` (case-sensitive, matching
+ * canonical GitHub `owner/name` keys) or a namespace reserved by a different
+ * `owner/name` in `repository.json`; callers pass `--out` explicitly instead.
  */
 export function defaultRepoArtifactPath(env: NodeJS.ProcessEnv, repo: string, file: string, defaultOwner = "a2f0"): string {
   const valid = parseRepoArg(repo, repo);
   const owner = valid.slice(0, valid.indexOf("/"));
-  if (owner.toLowerCase() !== defaultOwner.toLowerCase()) {
+  if (owner !== defaultOwner) {
     throw new Error(`--out is required for repositories outside '${defaultOwner}/' (got '${valid}').`);
   }
   const namespaceDir = path.join(artifactsRoot(env), repoName(valid));
   const existingOwner = readNamespaceOwner(namespaceDir);
-  if (existingOwner && existingOwner.toLowerCase() !== valid.toLowerCase()) {
+  if (existingOwner && existingOwner !== valid) {
     throw new Error(`Artifacts namespace '${namespaceDir}' belongs to '${existingOwner}', not '${valid}'; pass --out explicitly.`);
   }
   return path.join(namespaceDir, file);

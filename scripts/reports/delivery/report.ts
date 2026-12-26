@@ -59,16 +59,24 @@ export function defaultDeliveryPath(env: NodeJS.ProcessEnv = process.env, repo: 
 
 const ghViews = (repo: string): unknown => JSON.parse(runGh(["api", `repos/${repo}/traffic/views?per=day`]));
 
-/** Whether the stored traffic history has ever recorded views for `repo` (untracked repos omit stored history rather than synthesizing zero-view days). */
-function storedTracksRepo(stored: Traffic, repo: string): boolean {
-  return Object.values(stored.days).some(day => Object.hasOwn(day, repo));
+/**
+ * Slice stored traffic history from the first day that recorded `repo` onward,
+ * or return null when `repo` never appears, so neither untracked repositories
+ * nor ones added to the matrix later inherit fabricated zero-view days.
+ */
+function storedTrafficForRepo(stored: Traffic, repo: string): Traffic | null {
+  const dates = Object.keys(stored.days).sort();
+  const firstIndex = dates.findIndex(date => Object.hasOwn(stored.days[date]!, repo));
+  if (firstIndex === -1) return null;
+  const days = Object.fromEntries(dates.slice(firstIndex).map(date => [date, stored.days[date]!]));
+  return { ...stored, days };
 }
 
-/** The stored history (when it tracks `repo`), with the repository's current GitHub window merged in when asked, the way `bun run traffic` merges it. */
+/** The stored history (from the first day it tracked `repo`), with the repository's current GitHub window merged in when asked, the way `bun run traffic` merges it. */
 function loadTraffic(repo: string, options: DeliveryReportOptions, now: Date): { traffic: Traffic | null; liveDays: number } {
   const file = options.trafficFile;
   const parsed = file && existsSync(file) ? parseTraffic(readFileSync(file, "utf8"), file) : null;
-  const stored = parsed && storedTracksRepo(parsed, repo) ? parsed : null;
+  const stored = parsed ? storedTrafficForRepo(parsed, repo) : null;
   if (!options.liveTraffic) return { traffic: stored, liveDays: 0 };
   let days: Map<string, DayTraffic>;
   try {

@@ -443,31 +443,73 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
   expect(defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" })).toBe("/tmp/store/tearleads/ci-timings.json");
   expect(defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/balebase")).toBe("/tmp/store/balebase/ci-timings.json");
   expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "someone/tearleads")).toThrow("--out is required");
+  expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "A2F0/tearleads")).toThrow("--out is required");
   expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/..")).toThrow("--repo must be owner/name");
+  const ownedStore = tempDir("ci-owner-store-");
+  mkdirSync(path.join(ownedStore, "balebase"), { recursive: true });
+  writeFileSync(path.join(ownedStore, "balebase", "repository.json"), JSON.stringify({ repo: "a2f0/other" }));
+  expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: ownedStore }, "a2f0/balebase")).toThrow("belongs to 'a2f0/other'");
+  writeFileSync(path.join(ownedStore, "balebase", "repository.json"), "{broken");
+  expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: ownedStore }, "a2f0/balebase")).toThrow("Invalid '");
+  writeFileSync(path.join(ownedStore, "balebase", "repository.json"), JSON.stringify({}));
+  expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: ownedStore }, "a2f0/balebase")).toThrow("missing valid 'repo' field");
+
   expect(defaultCiTimingsPath({}).endsWith(path.join("matrix-artifacts", "tearleads", "ci-timings.json"))).toBe(true);
   expect(parseWorkflowFlags(["ci.yml"], "a2f0/tearleads")).toEqual([{ workflow: "ci.yml", gate: "CI gate", streakJobs: [] }]);
   expect(parseWorkflowFlags(["ci.yml"], "a2f0/balebase")).toEqual([{ workflow: "ci.yml", gate: null, streakJobs: [] }]);
   expect(await runCli(["--since", "yesterday"])).toBe(1);
   expect(await runCli(["--repo", "bad-slug"])).toBe(1);
   expect(await runCli(["--repo", "a2f0/.."])).toBe(1);
-  expect(await runCli(["--workflow", "ci.yml"])).toBe(1);
-  expect(await runCli(["--workflow", "ci.yml", "--out", path.join(tempDir("ci-sub-"), "out.json"), "--mirror-r2"])).toBe(1);
   expect(await runCli(["--workflow", "../evil.yml"])).toBe(1);
   expect(await runCli(["extra"])).toBe(1);
   expect(await runCli(["--import", "x.json", "--since", "2026-12-01"])).toBe(1);
   expect(await runCli(["--import", path.join(tempDir("ci-report-"), "missing.json")])).toBe(1);
-  const errors: string[] = [];
-  const origWrite = process.stderr.write.bind(process.stderr);
-  process.stderr.write = ((chunk: string | Uint8Array) => {
-    errors.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-    return true;
-  }) as typeof process.stderr.write;
-  try {
-    expect(await runCli(["--r2-env-file", path.join(tempDir("ci-report-"), "r2.env")])).toBe(1);
-  } finally {
-    process.stderr.write = origWrite;
-  }
-  expect(errors.join("")).toContain("--r2-env-file requires --mirror-r2.");
+
+  const captureCliStderr = async (argv: string[]): Promise<{ code: number; stderr: string }> => {
+    const errors: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      errors.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      return { code: await runCli(argv), stderr: errors.join("") };
+    } finally {
+      process.stderr.write = origWrite;
+    }
+  };
+
+  const missingMirror = await captureCliStderr(["--r2-env-file", path.join(tempDir("ci-report-"), "r2.env")]);
+  expect(missingMirror.code).toBe(1);
+  expect(missingMirror.stderr).toContain("--r2-env-file requires --mirror-r2.");
+
+  const subsetNoOut = await captureCliStderr(["--workflow", "ci.yml"]);
+  expect(subsetNoOut.code).toBe(1);
+  expect(subsetNoOut.stderr).toContain("--workflow selects a subset");
+
+  const subsetMirror = await captureCliStderr(["--workflow", "ci.yml", "--out", path.join(tempDir("ci-sub-"), "out.json"), "--mirror-r2"]);
+  expect(subsetMirror.code).toBe(1);
+  expect(subsetMirror.stderr).toContain("--mirror-r2 cannot be combined with a partial or unverified --workflow set");
+
+  // Unverified --workflow set (no local .github/workflows in --repo-dir) must also require --out and refuse --mirror-r2.
+  const emptyCheckout = tempDir("ci-empty-");
+  const unverifiedNoOut = await captureCliStderr(["--repo", "a2f0/balebase", "--repo-dir", emptyCheckout, "--workflow", "ci.yml"]);
+  expect(unverifiedNoOut.code).toBe(1);
+  expect(unverifiedNoOut.stderr).toContain("--workflow selects a subset (or unverified set)");
+
+  const unverifiedMirror = await captureCliStderr([
+    "--repo",
+    "a2f0/balebase",
+    "--repo-dir",
+    emptyCheckout,
+    "--workflow",
+    "ci.yml",
+    "--out",
+    path.join(emptyCheckout, "out.json"),
+    "--mirror-r2",
+  ]);
+  expect(unverifiedMirror.code).toBe(1);
+  expect(unverifiedMirror.stderr).toContain("--mirror-r2 cannot be combined with a partial or unverified --workflow set");
 
   // Generalizing to another public repository discovers .github/workflows/*.yml and scopes R2 keys.
   const otherDir = tempDir("ci-report-other-");
