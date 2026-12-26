@@ -23,8 +23,8 @@ export const arr = (items: Spec): Spec => ({ type: "array", items });
 export const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** A UTC instant as `Date.toISOString` or GitHub writes it. */
 export const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
-/** A GitHub repository's `owner/name`. */
-export const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** A GitHub repository's `owner/name`, neither part only dots. */
+export const REPOSITORY = /^(?!\.+\/)[A-Za-z0-9_.-]+\/(?!\.+$)[A-Za-z0-9_.-]+$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -2,7 +2,15 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bucketStats, jobStreak, laneShares } from "../scripts/reports/ci/aggregate";
-import { CI_WORKFLOWS, defaultCiTimingsPath, type ExportRequest, generateCiReport, type RemoteStore, run as runCli } from "../scripts/reports/ci/report";
+import {
+  CI_WORKFLOWS,
+  defaultCiTimingsPath,
+  type ExportRequest,
+  generateCiReport,
+  parseWorkflowFlags,
+  type RemoteStore,
+  run as runCli,
+} from "../scripts/reports/ci/report";
 import { assertCiTimingsSummary } from "../scripts/reports/ci/schema";
 import { latestAttempts, mergeRuns, nextSince, parseTimingsExport, pendingAfter, type StoredRun } from "../scripts/reports/ci/store";
 import { assertMatches, int, obj, str } from "../scripts/reports/shared/closedSchema";
@@ -434,9 +442,16 @@ test("the closed schema rejects added, missing, and retyped fields at every dept
 test("defaults to the shared artifacts folder and rejects bad arguments", async () => {
   expect(defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" })).toBe("/tmp/store/tearleads/ci-timings.json");
   expect(defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/balebase")).toBe("/tmp/store/balebase/ci-timings.json");
+  expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "someone/tearleads")).toThrow("--out is required");
+  expect(() => defaultCiTimingsPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/..")).toThrow("--repo must be owner/name");
   expect(defaultCiTimingsPath({}).endsWith(path.join("matrix-artifacts", "tearleads", "ci-timings.json"))).toBe(true);
+  expect(parseWorkflowFlags(["ci.yml"], "a2f0/tearleads")).toEqual([{ workflow: "ci.yml", gate: "CI gate", streakJobs: [] }]);
+  expect(parseWorkflowFlags(["ci.yml"], "a2f0/balebase")).toEqual([{ workflow: "ci.yml", gate: null, streakJobs: [] }]);
   expect(await runCli(["--since", "yesterday"])).toBe(1);
   expect(await runCli(["--repo", "bad-slug"])).toBe(1);
+  expect(await runCli(["--repo", "a2f0/.."])).toBe(1);
+  expect(await runCli(["--workflow", "ci.yml"])).toBe(1);
+  expect(await runCli(["--workflow", "ci.yml", "--out", path.join(tempDir("ci-sub-"), "out.json"), "--mirror-r2"])).toBe(1);
   expect(await runCli(["--workflow", "../evil.yml"])).toBe(1);
   expect(await runCli(["extra"])).toBe(1);
   expect(await runCli(["--import", "x.json", "--since", "2026-12-01"])).toBe(1);
@@ -481,4 +496,21 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
   expect(otherReceipt.workflows.map(item => item.workflow)).toEqual(["ci.yml"]);
   expect(writtenKeys).toEqual(["metrics/ci-timings/v1/a2f0/balebase/ci.yml.json", "metrics/ci-timings/v1/a2f0/balebase/ci-timings.json"]);
   expect(JSON.parse(readFileSync(otherOut, "utf8")).repo).toBe("a2f0/balebase");
+
+  // Explicit --workflow ci.yml for a non-tearleads repository must not inherit Tearleads' "CI gate" preset.
+  const otherRequests: ExportRequest[] = [];
+  await generateCiReport({
+    repo: "a2f0/balebase",
+    workflows: parseWorkflowFlags(["ci.yml"], "a2f0/balebase"),
+    outPath: path.join(otherDir, "explicit.json"),
+    cacheDir: path.join(otherDir, "cache-explicit"),
+    repoDir: otherDir,
+    now: NOW,
+    isPublic: repo => repo === "a2f0/balebase",
+    runExport: request => {
+      otherRequests.push(request);
+      return exportOf(request.workflow, [ciRun(1, "2026-12-14T10:00:00Z")], { repo: "a2f0/balebase" });
+    },
+  });
+  expect(otherRequests).toEqual([{ workflow: "ci.yml", gate: null, since: "2026-09-22", turboCache: false, repoDir: otherDir }]);
 });

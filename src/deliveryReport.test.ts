@@ -261,21 +261,50 @@ test("refuses a repository GitHub does not report as public and a summary outsid
   expect(() => assertDeliverySummary(missingType)).toThrow("Missing field 'delivery.totals.types.chore'");
 });
 
-test("defaults to the shared artifacts folder, supports --repo, and rejects bad arguments", () => {
+test("defaults to the shared artifacts folder, supports --repo, omits untracked stored traffic, and rejects bad arguments", () => {
   expect(defaultDeliveryPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" })).toBe("/tmp/store/tearleads/delivery.json");
   expect(defaultDeliveryPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/balebase")).toBe("/tmp/store/balebase/delivery.json");
+  expect(() => defaultDeliveryPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "someone/tearleads")).toThrow("--out is required");
+  expect(() => defaultDeliveryPath({ MATRIX_ARTIFACTS_DIR: "/tmp/store" }, "a2f0/..")).toThrow("--repo must be owner/name");
   expect(runCli(["--since", "2026-13-45"])).toBe(1);
   expect(runCli(["--repo", "not-a-repo"])).toBe(1);
+  expect(runCli(["--repo", "a2f0/.."])).toBe(1);
   expect(runCli(["extra"])).toBe(1);
 
   const dir = tempDir("delivery-other-repo-");
+  const trafficFile = path.join(dir, "views.json");
+  writeFileSync(
+    trafficFile,
+    serializeTraffic({ schemaVersion: 1, asOf: "2026-12-08T12:00:00.000Z", days: { "2026-12-01": { [REPO]: { views: 10, uniques: 2 } } } }),
+  );
   const outPath = path.join(dir, "out.json");
   const receipt = generateDeliveryReport({
-    repo: "a2f0/balebase",
+    repo: "someone/untracked",
     outPath,
+    trafficFile,
+    liveTraffic: true,
     now: NOW,
-    fetchPrs: repo => ({ isPrivate: false, prs: repo === "a2f0/balebase" ? allPrs().slice(0, 1) : [] }),
+    fetchPrs: repo => ({ isPrivate: false, prs: repo === "someone/untracked" ? allPrs().slice(0, 1) : [] }),
+    fetchViews: () => {
+      throw new Error("HTTP 403");
+    },
   });
-  expect(receipt.mergedPrs).toBe(1);
-  expect(JSON.parse(readFileSync(outPath, "utf8")).repo).toBe("a2f0/balebase");
+  expect(receipt).toMatchObject({ mergedPrs: 1, trafficDays: 0, liveTrafficDays: 0 });
+  const summary = JSON.parse(readFileSync(outPath, "utf8"));
+  expect(summary.repo).toBe("someone/untracked");
+  expect(summary.traffic).toBeNull();
+
+  // When live traffic succeeds for an untracked repository, only live days appear (no synthetic zero-view stored days).
+  const liveOut = path.join(dir, "live.json");
+  const liveReceipt = generateDeliveryReport({
+    repo: "someone/untracked",
+    outPath: liveOut,
+    trafficFile,
+    liveTraffic: true,
+    now: NOW,
+    fetchPrs: () => ({ isPrivate: false, prs: [] }),
+    fetchViews: () => RECORDED_VIEWS,
+  });
+  expect(liveReceipt).toMatchObject({ trafficDays: 3, liveTrafficDays: 3 });
+  expect(JSON.parse(readFileSync(liveOut, "utf8")).traffic.daily.map((d: { date: string }) => d.date)).toEqual(["2026-12-07", "2026-12-08", "2026-12-09"]);
 });

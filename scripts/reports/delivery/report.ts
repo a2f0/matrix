@@ -2,10 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { runGh } from "../../../src/gh";
-import { checkoutPath, repoName } from "../../../src/manifest";
+import { checkoutPath } from "../../../src/manifest";
 import { isDate } from "../contributions/history";
-import { REPOSITORY } from "../shared/closedSchema";
-import { artifactsRoot, writeFileAtomic } from "../shared/publish";
+import { defaultRepoArtifactPath, parseRepoArg, writeFileAtomic } from "../shared/publish";
 import { type DayTraffic, fillWindow, parseTraffic, parseViews, recordTraffic, TRAFFIC_FILE, type Traffic } from "../traffic/history";
 import { buildDeliverySummary } from "./aggregate";
 import { fetchMergedPrs, type MergedPrFetch } from "./prs";
@@ -55,27 +54,27 @@ export interface DeliveryReportReceipt {
 }
 
 export function defaultDeliveryPath(env: NodeJS.ProcessEnv = process.env, repo: string = DEFAULT_DELIVERY_REPO): string {
-  return path.join(artifactsRoot(env), repoName(repo), "delivery.json");
-}
-
-function validRepo(repo: string | undefined): string {
-  const value = repo ?? DEFAULT_DELIVERY_REPO;
-  if (!REPOSITORY.test(value)) throw new Error(`--repo must be owner/name, not '${value}'.`);
-  return value;
+  return defaultRepoArtifactPath(env, repo, "delivery.json");
 }
 
 const ghViews = (repo: string): unknown => JSON.parse(runGh(["api", `repos/${repo}/traffic/views?per=day`]));
 
-/** The stored history, with the repository's current GitHub window merged in when asked, the way `bun run traffic` merges it. */
+/** Whether the stored traffic history has ever recorded views for `repo` (untracked repos omit stored history rather than synthesizing zero-view days). */
+function storedTracksRepo(stored: Traffic, repo: string): boolean {
+  return Object.values(stored.days).some(day => Object.hasOwn(day, repo));
+}
+
+/** The stored history (when it tracks `repo`), with the repository's current GitHub window merged in when asked, the way `bun run traffic` merges it. */
 function loadTraffic(repo: string, options: DeliveryReportOptions, now: Date): { traffic: Traffic | null; liveDays: number } {
   const file = options.trafficFile;
-  const stored = file && existsSync(file) ? parseTraffic(readFileSync(file, "utf8"), file) : null;
+  const parsed = file && existsSync(file) ? parseTraffic(readFileSync(file, "utf8"), file) : null;
+  const stored = parsed && storedTracksRepo(parsed, repo) ? parsed : null;
   if (!options.liveTraffic) return { traffic: stored, liveDays: 0 };
   let days: Map<string, DayTraffic>;
   try {
     days = fillWindow(parseViews(repo, (options.fetchViews ?? ghViews)(repo)));
   } catch (error) {
-    // Reading traffic needs push access; the stored history still gives the trend.
+    // Reading traffic needs push access; the stored history still gives the trend when present.
     process.stderr.write(`Using the stored traffic history only: ${error instanceof Error ? error.message : String(error)}\n`);
     return { traffic: stored, liveDays: 0 };
   }
@@ -84,7 +83,7 @@ function loadTraffic(repo: string, options: DeliveryReportOptions, now: Date): {
 
 /** Fetch, aggregate, check, and write `delivery.json`. */
 export function generateDeliveryReport(options: DeliveryReportOptions): DeliveryReportReceipt {
-  const repo = validRepo(options.repo);
+  const repo = parseRepoArg(options.repo, DEFAULT_DELIVERY_REPO);
   const now = options.now ?? new Date();
   const since = options.since ?? null;
   const fetched = (options.fetchPrs ?? fetchMergedPrs)(repo, since);
@@ -129,7 +128,7 @@ function runInner(argv: string[]): number {
     return 0;
   }
   if (positionals.length > 0) throw new Error(`Unexpected positional argument '${positionals[0]}'.`);
-  const repo = validRepo(values.repo);
+  const repo = parseRepoArg(values.repo, DEFAULT_DELIVERY_REPO);
   const receipt = generateDeliveryReport({
     repo,
     outPath: values.out ? path.resolve(values.out) : defaultDeliveryPath(process.env, repo),

@@ -4,10 +4,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { runGh } from "../../../src/gh";
-import { checkoutPath, repoName } from "../../../src/manifest";
+import { checkoutPath } from "../../../src/manifest";
 import { isDate } from "../contributions/history";
-import { REPOSITORY } from "../shared/closedSchema";
-import { artifactsRoot, writeFileAtomic } from "../shared/publish";
+import { defaultRepoArtifactPath, parseRepoArg, writeFileAtomic } from "../shared/publish";
 import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../shared/r2";
 import { buildCiTimingsSummary, type CiWorkflowConfig } from "./aggregate";
 import { assertCiTimingsSummary } from "./schema";
@@ -111,7 +110,7 @@ export interface CiReportReceipt {
 }
 
 export function defaultCiTimingsPath(env: NodeJS.ProcessEnv = process.env, repo: string = DEFAULT_CI_REPO): string {
-  return path.join(artifactsRoot(env), repoName(repo), "ci-timings.json");
+  return defaultRepoArtifactPath(env, repo, "ci-timings.json");
 }
 
 function defaultCiCacheDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -123,19 +122,18 @@ function defaultCiCacheDir(env: NodeJS.ProcessEnv = process.env): string {
 const storeFile = (cacheDir: string, repo: string, workflow: string): string => path.join(cacheDir, repo, `${workflow}.json`);
 const remoteKey = (prefix: string, repo: string, name: string): string => `${prefix ? `${prefix}/` : ""}ci-timings/v1/${repo}/${name}`;
 
-function validRepo(repo: string | undefined): string {
-  const value = repo ?? DEFAULT_CI_REPO;
-  if (!REPOSITORY.test(value)) throw new Error(`--repo must be owner/name, not '${value}'.`);
-  return value;
-}
-
-function discoverWorkflows(repoDir: string, repo: string): readonly CiWorkflowConfig[] {
+function listLocalWorkflowFiles(repoDir: string): string[] | null {
   const dir = path.join(repoDir, ".github", "workflows");
-  if (!existsSync(dir)) throw new Error(`No workflows found in ${dir}; pass --workflow <file> for ${repo}.`);
+  if (!existsSync(dir)) return null;
   const files = readdirSync(dir)
     .filter(name => WORKFLOW_FILE.test(name))
     .sort();
-  if (files.length === 0) throw new Error(`No workflows found in ${dir}; pass --workflow <file> for ${repo}.`);
+  return files.length > 0 ? files : null;
+}
+
+function discoverWorkflows(repoDir: string, repo: string): readonly CiWorkflowConfig[] {
+  const files = listLocalWorkflowFiles(repoDir);
+  if (!files) throw new Error(`No workflows found in ${path.join(repoDir, ".github", "workflows")}; pass --workflow <file> for ${repo}.`);
   return files.map(workflow => ({ workflow, gate: null, streakJobs: [] }));
 }
 
@@ -145,13 +143,31 @@ function resolveWorkflowConfigs(repo: string, repoDir: string, explicit: readonl
   return discoverWorkflows(repoDir, repo);
 }
 
-function parseWorkflowFlags(names: readonly string[] | undefined): CiWorkflowConfig[] | undefined {
+/** Parse repeated `--workflow` flags, applying Tearleads gate/streak presets only for `DEFAULT_CI_REPO`. */
+export function parseWorkflowFlags(names: readonly string[] | undefined, repo: string = DEFAULT_CI_REPO): CiWorkflowConfig[] | undefined {
   if (!names || names.length === 0) return undefined;
   const unique = [...new Set(names)];
   for (const name of unique) {
     if (!WORKFLOW_FILE.test(name)) throw new Error(`--workflow must be a workflow filename such as 'ci.yml', not '${name}'.`);
   }
-  return unique.map(workflow => CI_WORKFLOWS.find(config => config.workflow === workflow) ?? { workflow, gate: null, streakJobs: [] });
+  const presets = repo === DEFAULT_CI_REPO ? CI_WORKFLOWS : [];
+  return unique.map(workflow => presets.find(config => config.workflow === workflow) ?? { workflow, gate: null, streakJobs: [] });
+}
+
+function assertSafeWorkflowSubset(
+  repo: string,
+  repoDir: string,
+  selected: readonly CiWorkflowConfig[] | undefined,
+  hasExplicitOut: boolean,
+  mirrorR2: boolean,
+): void {
+  if (!selected || selected.length === 0) return;
+  const full = repo === DEFAULT_CI_REPO ? CI_WORKFLOWS.map(config => config.workflow) : listLocalWorkflowFiles(repoDir);
+  if (!full) return;
+  const selectedSet = new Set(selected.map(config => config.workflow));
+  if (!full.some(workflow => !selectedSet.has(workflow))) return;
+  if (mirrorR2) throw new Error(`--mirror-r2 cannot be combined with a partial --workflow subset for ${repo}.`);
+  if (!hasExplicitOut) throw new Error(`--workflow selects a subset of ${repo}'s workflows; pass --out so the default ci-timings.json is not overwritten.`);
 }
 
 /** Run the pinned agent-tool's export in a clone of the repository, since it reads GitHub through that clone's `gh` context. */
@@ -248,7 +264,7 @@ export async function generateCiReport(options: CiReportOptions): Promise<CiRepo
   if (options.imports?.length && (options.since || options.turboCache)) {
     throw new Error("--import merges saved exports as they are; it cannot take --since or --turbo-cache.");
   }
-  const repo = validRepo(options.repo);
+  const repo = parseRepoArg(options.repo, DEFAULT_CI_REPO);
   const workflows = resolveWorkflowConfigs(repo, options.repoDir, options.workflows);
   if (!(options.isPublic ?? repositoryIsPublic)(repo)) throw new Error(`Refusing to publish CI timings: GitHub does not report ${repo} as public.`);
   const now = options.now ?? new Date();
@@ -314,12 +330,15 @@ async function runInner(argv: string[]): Promise<number> {
     throw new Error("--import merges saved exports as they are; it cannot take --since or --turbo-cache.");
   const missing = values.import?.find(file => !existsSync(file));
   if (missing) throw new Error(`--import file not found: '${missing}'.`);
-  const repo = validRepo(values.repo);
+  const repo = parseRepoArg(values.repo, DEFAULT_CI_REPO);
+  const repoDir = resolved(values["repo-dir"]) ?? checkoutPath(ROOT, repo);
+  const workflows = parseWorkflowFlags(values.workflow, repo);
+  assertSafeWorkflowSubset(repo, repoDir, workflows, Boolean(values.out), values["mirror-r2"]);
   const receipt = await generateCiReport({
     repo,
-    workflows: parseWorkflowFlags(values.workflow),
+    workflows,
     outPath: resolved(values.out) ?? defaultCiTimingsPath(process.env, repo),
-    repoDir: resolved(values["repo-dir"]) ?? checkoutPath(ROOT, repo),
+    repoDir,
     cacheDir: resolved(values["cache-dir"]) ?? defaultCiCacheDir(),
     since: validSince(values.since),
     imports: (values.import ?? []).map(file => path.resolve(file)),
