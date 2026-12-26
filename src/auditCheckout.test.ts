@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { openCheckout } from "./auditCheckout";
+import { openCheckout, TEST_FILE } from "./auditCheckout";
 import { git } from "./git";
 import { gitIn, gitInit, tempDir } from "./testFixtures";
 
@@ -73,5 +73,10 @@ describe("openCheckout tracked cache parity with git ls-files", () => {
     for (const specs of cases) {
       expect(checkout.tracked(...specs)).toEqual(gitLs(...specs));
     }
+  });
+
+  test("TEST_FILE matches only dotted .test/.spec extensions", () => {
+    for (const match of ["a.test.ts", "src/foo.spec.mjs", "x.test.cjs", "y.spec.js"]) expect(TEST_FILE.test(match)).toBe(true);
+    for (const nonMatch of ["scripts/test.ts", "src/latest.ts", "contest.mjs", "inspect.js"]) expect(TEST_FILE.test(nonMatch)).toBe(false);
   });
 });

@@ -384,7 +384,16 @@ async function preloadAudit(
   const tasks: Promise<void>[] = [];
 
   if (ruleIds.has("agent-tool-latest") && opened.some(needsAgentToolRegistry)) {
-    enqueuePreload(tasks, limiter, releases, AGENT_TOOL, () => services.registryReleases(AGENT_TOOL));
+    tasks.push(
+      limiter.run(async () => {
+        try {
+          releases.set(AGENT_TOOL, { ok: true, value: await services.registryReleases(AGENT_TOOL) });
+        } catch (error) {
+          limiter.cancel();
+          throw error;
+        }
+      }),
+    );
   }
   if (ruleIds.has("push-gate")) {
     for (const checkout of opened.filter(needsPushGateCheck)) {

@@ -175,7 +175,7 @@ export function openCheckout(repo: string, directory: string, defaultBranch = "m
 }
 
 /** Test files by name. */
-export const TEST_FILE = /.(test|spec).[cm]?[jt]s$/;
+export const TEST_FILE = /\.(test|spec)\.[cm]?[jt]s$/;
 /** Test files, and anything under a test or fixture directory. */
 export const TEST_PATH = new RegExp(String.raw`(^|\/)(tests?|__tests__|fixtures?)\/|` + TEST_FILE.source);
 
