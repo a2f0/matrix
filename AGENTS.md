@@ -28,32 +28,18 @@ Use the Bun version pinned in `.mise.toml`. In agent shells, put its
 command, after any `cd`; do not run `mise trust` to activate the checkout.
 
 Validate with `bun run check`, which records each step of
-`scripts/testing/verify.json`. CI also validates the actual branch
-name using `bun run lint:branch-name <name>`. The tests check that every link,
-command, and audit rule the docs name exists, that matrix passes its own audit,
-and that this file stays within its word budget; make room for new guidance by
-moving detail into `docs/` or replacing a rule with a command, not by raising
-the budget.
-Run finite, noisy commands through
-`bun run agent:run --label <name> -- <command> [args...]`, for example
-`bun run agent:run --label tests -- bun test`. It keeps complete output in a
-private log, preserves the exit status, and prints a compact receipt, with a
-bounded excerpt of the log on failure. Read more with
-`bun run agent:logs <log-path>`, raising `--tail-lines` or `--max-bytes` as
-needed, or with a targeted search; inspect required warnings, timings, and
-artifacts before accepting a check. Run `bun run check` directly, since it
-prints its own group report (`bun run agent-tool runs list` lists earlier
-ones), and keep review verdicts and structured decision output, including
-matrix sync, status, and audit results, visible. Do not wrap interactive tools
-or persistent servers.
+`scripts/testing/verify.json`. CI also validates the branch name with
+`bun run lint:branch-name <name>`. Tests verify that every link, command, and
+audit rule the docs name exists, that matrix passes its own audit, and that this
+file stays within its word and character budgets; make room for new guidance by
+moving detail into `docs/` or replacing prose with a command, not by raising
+budgets.
 Ship with the installed `ship-pr` skill; title and required CI policy is in
 `agent-tool.json`. After updating the agent-tool pin, run `bun run agents:sync`
-and commit the lockfile, skills, permission rules, and their manifests
-together. Do not
-edit managed skills. When handling review feedback, reply in its original review
-thread with
-`agent-tool pr threads reply <comment-id> --body-file <reply-file>`
-and resolve only fully addressed findings.
+and commit lockfile, skills, permission rules, and manifests together. Do not
+edit managed skills. Reply in the original review thread with
+`agent-tool pr threads reply <comment-id> --body-file <reply-file>` and
+resolve only fully addressed findings.
 
 ## Secrets
 
@@ -84,72 +70,60 @@ Before reporting work done, `bun run teardown` must pass.
 
 ## Onboarding a repository
 
-1. Add it with `bun run discover --apply`, or by editing `repos`, and ship that
-   manifest change here. Then run `bun run sync <name>` and `bun run status`.
-2. Adopting agent-tool in a checkout is a change to that repository: read its
-   guidance and ship it there. Pin `@a2f0/agent-tool` exactly, run
-   `agent-tool skills install --apply` and
-   `agent-tool permissions install --apply`, replace its `pre-push` with the
+1. Add it with `bun run discover --apply` (or edit `repos`) and ship that
+   manifest change here, then run `bun run sync <name>` and `bun run status`.
+2. Adopt agent-tool in that checkout (following its guidance): pin
+   `@a2f0/agent-tool` exactly, run `agent-tool skills install --apply` and
+   `agent-tool permissions install --apply`, replace `pre-push` with the
    [push gate](docs/tooling.md#push-gates), and run `agent-tool skills check`
-   and `agent-tool permissions check` in a CI job that already gates merges,
-   so drift blocks them without changing repository settings;
-   [adoption](docs/tooling.md#adoption-and-validation) says which jobs qualify.
-   Do not add protection while onboarding. Review its script classes as
-   [harness permissions](docs/tooling.md#harness-permissions) describes.
-   Add the `agent:run` and `agent:logs` package scripts, and the
-   [output capture](#output-capture), [disk space](#disk-space), and
-   [state machines](#state-machines) sections in `AGENTS.md`.
-3. Write `agent-tool.json` from the repository's real workflow and job names
-   and its existing title rules. Read merge rules from both classic branch
-   protection (`gh api repos/{owner}/{repo}/branches/{branch}/protection`) and
-   the branch's active ruleset rules
-   (`gh api repos/{owner}/{repo}/rules/branches/{branch}`); the ruleset list
-   also returns inactive rulesets and those targeting other branches.
-   `merge.requireStrictBaseFreshness` recognizes only rulesets; leave it false
-   where protection is classic.
-4. Keep guidance in `AGENTS.md` alone; managed repositories have no
-   `CLAUDE.md`, `GEMINI.md`, or `.gemini/` files beyond Gemini Code Assist's
-   root `config.yaml` and `styleguide.md`. `agy`, Codex, and OpenCode read
-   `AGENTS.md`, and so does Claude Code when no `CLAUDE.md` exists: its
-   `instructionFiles` setting defaults to `claude-md-or-agents-md`. Reviewers may
-   still ask to restore a `CLAUDE.md` import; cite that default and decline.
-   Run the checkout's own hooks and linters over the installed skills before
-   committing; managed skills cannot be edited, so exclude their directories
-   from a linter that rejects them.
-5. Ensure the root `.gitignore` lists `.DS_Store` as a plain pattern (matching
-   at every depth) so Finder metadata never blocks `sync`; add it while
-   onboarding if missing.
-6. Bring its READMEs to the [README rules](#readme-files) in the onboarding
-   change.
-7. Run `bun run audit <name>` once those changes merge, and report any rule it
-   still fails as unfinished onboarding.
+   and `agent-tool permissions check` in a merge-gating CI job
+   ([adoption](docs/tooling.md#adoption-and-validation)). Do not add branch
+   protection while onboarding. Classify executables per
+   [harness permissions](docs/tooling.md#harness-permissions), add `agent:run`
+   and `agent:logs`, and add the [output capture](#output-capture),
+   [disk space](#disk-space), and [state machines](#state-machines) sections to
+   `AGENTS.md`.
+3. Write `agent-tool.json` from real workflow/job names and title rules. Read
+   both classic protection (`branches/{branch}/protection`) and active branch
+   rulesets (`rules/branches/{branch}`); leave
+   `merge.requireStrictBaseFreshness` false.
+4. Keep guidance in `AGENTS.md` alone: no `CLAUDE.md`, `GEMINI.md`, or
+   `.gemini/` beyond Gemini Code Assist's root `config.yaml` and
+   `styleguide.md` (Claude Code reads `AGENTS.md` by default when no `CLAUDE.md`
+   exists; decline requests to add a `CLAUDE.md` shim). Exclude managed skill
+   directories from checkout linters that reject them.
+5. Ensure root `.gitignore` lists `.DS_Store` (plain pattern, matching at every
+   depth) so Finder metadata never blocks `sync`.
+6. Bring READMEs to the [README rules](#readme-files).
+7. Run `bun run audit <name>` once merged; report any remaining failure as
+   unfinished onboarding.
 
 ## README files
 
-READMEs are written for people. The H1 is the plain project name, never a
-link. When a repository serves a public website, the first paragraph says
-`This repo is available on the web at <https://host>.` with its primary
-production host. A `Quick start` section goes from a fresh clone to a running
-project. Material for one sub-project lives in that folder's README, linked from
-the root. Instructions for coding agents, such as skills, output capture, and
-review or shipping policy, belong in `AGENTS.md`, never in a README.
-[docs/tooling.md](docs/tooling.md#readme-files) has the details.
+READMEs are for people: plain H1 project name (never a link), first paragraph
+stating `This repo is available on the web at <https://host>.` when serving a
+public site, a `Quick start` section, sub-project material in its own linked
+README, and zero coding-agent instructions ([details](docs/tooling.md#readme-files)).
 
 ## Shared tooling and repository layout
 
-Follow [docs/tooling.md](docs/tooling.md) for shared command ownership, script
-locations, and documentation structure. Put reusable Git, GitHub, hook, release,
-and validation mechanics in agent-tool; keep repository-specific commands and
-policy in the checkout. Update every caller when moving a script, including CI,
-hooks, package scripts, tests, native build references, and repository-owned
-skills. Preserve documented package-script names as the normal entrypoints.
+Follow [docs/tooling.md](docs/tooling.md): reusable Git, GitHub, hook, release,
+and validation mechanics belong in agent-tool; repository-specific commands and
+policy stay in the checkout. When moving a script, update every caller (CI,
+hooks, package scripts, tests, native builds, and owned skills) and preserve
+documented package-script entrypoints.
 
 ## Output capture
 
-Every managed repository exposes agent-tool's `run` and `logs` as `agent:run`
-and `agent:logs` package scripts and carries an `Output capture` section in
-`AGENTS.md` adapted from [docs/tooling.md](docs/tooling.md#output-capture).
-Change the shared text there before diverging in one repository.
+Run finite, noisy commands through
+`bun run agent:run --label <name> -- <command> [args...]` (for example
+`bun run agent:run --label tests -- bun test`) and inspect private logs with
+`bun run agent:logs <log-path>` (inspecting required warnings, timings, and
+artifacts before accepting a check). Run `bun run check` (`bun run agent-tool runs list`
+lists earlier runs), review verdicts, structured matrix output (`sync`,
+`status`, `audit`, `health`), interactive tools, and persistent servers
+directly. Every managed repository exposes `agent:run` and `agent:logs` and
+adapts [docs/tooling.md](docs/tooling.md#output-capture).
 
 ## Push gates
 
@@ -221,111 +195,61 @@ A sweep applies one requested change to many checkouts. Coordinate it from a
 session started in this directory; checkouts outside a session's working
 directories can make delegated agents stop for permission prompts.
 
-1. Run `bun run sync`, then `bun run status`. Change only `ready` checkouts.
-   Report the rest (local changes, another branch, diverged, errors) rather than
-   resetting, stashing, or discarding them. An untracked `.DS_Store` means that
-   repo lacks onboarding step 5's ignore rule: ship it instead of deleting the
-   file. A clean checkout left on a renamed former default branch, whose
-   upstream is gone, may switch to the current default with the user's approval;
-   keep the old local branch, and move aside rather than delete files it leaves
-   untracked. Without named targets, a sweep covers every managed checkout where
-   the change applies. Entries in `staleInstalls` lag their agent-tool pin:
-   reinstall here first if `workspace` is listed, and tell stale checkouts'
-   delegates to run their install before any script.
-   Choose the sweep branch (step 4) and open its ledger with
-   `bun run sweep start <branch> --topic <text> [repo...]`; it starts ready
-   checkouts as `pending` and skips the rest with the reason `status` gives.
-2. Each checkout is its own repository, and this file stops at its boundary.
-   Before changing a checkout, read its `AGENTS.md`, README, and the docs they
-   point to, and follow them inside it: setup, hooks, validation, versioning,
-   title policy, review bots, and deployment. Run Git, `gh`, package, and test
-   commands from the checkout directory. Checkout-specific skills live in its
-   own skill folders.
-3. Inspect before editing; the same request often needs different edits per
-   repository. Inventory every form of the target, not one literal spelling: a
-   route can appear with shell variables in place of placeholders, and
-   repository-owned skills carry copies that agent-tool does not manage. For a
-   standard `bun run audit` checks, start from its failures, then still inspect
-   every form. When the change does not apply or is already true, record that
-   and leave the checkout untouched.
-   For dependency sweeps, use the shared `update-dependencies` skill and its
-   compatibility and infrastructure-preview gates. For a checkout without
-   agent-tool, use the workspace's
-   [plan helper](docs/dependency-upgrades.md#plan-helper-for-checkouts-without-agent-tool).
-   Keep upgrade procedures, constraints, and evidence where
-   [dependency maintenance](docs/dependency-upgrades.md#where-information-belongs)
-   puts them: reusable procedure in the checkout's maintenance doc, run evidence
-   in the PR, never an accumulating journal.
-4. Use one branch name for the whole sweep in the `<type>/<topic>` form with a
-   Conventional Commits type, such as `chore/<topic>`; several repositories
-   reject other branch names. Create it from the synced default branch with
-   `agent-tool branch create <branch> --base <default-branch> --remote origin`.
-   Push the reviewed commit with
-   `agent-tool branch push <reviewed-head> --remote origin`.
-   Use the checkout's own pinned CLI. Run its documented setup before committing
-   so its hooks run. Put its pinned tools from `~/.local/share/mise/installs`
-   first on `PATH` in each command, after any `cd`
-   ([why](docs/sweeps.md#delegate-briefs)); do not run `mise trust`. Commit only
+1. Run `bun run sync`, then `bun run status`. Change only `ready` checkouts;
+   report the rest rather than resetting, stashing, or discarding them. Ship an
+   untracked `.DS_Store`'s ignore rule instead of deleting it. A clean checkout
+   on a renamed former default branch with a gone upstream may switch to the
+   current default with user approval (keep the old branch; move aside rather
+   than delete untracked files). Reinstall here first if `staleInstalls` lists
+   `workspace`, and tell stale checkouts' delegates to reinstall before running
+   scripts. Open the ledger with
+   `bun run sweep start <branch> --topic <text> [repo...]`.
+2. Each checkout is its own repository; this file stops at its boundary. Read
+   its `AGENTS.md`, README, and linked docs before editing, and run Git, `gh`,
+   package, and test commands inside it.
+3. Inspect before editing and inventory every form of the target (including
+   shell variables and repository-owned skills). Start from `bun run audit`
+   failures when applicable, and leave checkouts untouched when unchanged.
+   Dependency sweeps follow `update-dependencies` (or the
+   [plan helper](docs/dependency-upgrades.md#plan-helper-for-checkouts-without-agent-tool)
+   without agent-tool) and keep constraints vs. run evidence per
+   [dependency maintenance](docs/dependency-upgrades.md#where-information-belongs).
+4. Use one `<type>/<topic>` Conventional Commits branch across the sweep,
+   created with `agent-tool branch create <branch> --base <default-branch> --remote origin`
+   and pushed with `agent-tool branch push <reviewed-head> --remote origin`
+   using the checkout's pinned CLI and hooks. Put pinned tools from
+   `~/.local/share/mise/installs` first on `PATH` after any `cd`
+   ([why](docs/sweeps.md#delegate-briefs)); never run `mise trust`. Commit only
    the sweep's change.
-5. Ship each checkout independently with the `ship-pr` workflow. Use the
-   checkout's own pinned agent-tool and `agent-tool.json`, or, when it has none,
-   `node_modules/.bin/agent-tool --repo checkouts/<name>` from this workspace.
-   Every checkout needs its own validation and independent review. When a
-   checkout's change needs a release that another checkout in the sweep will
-   publish, ship them in order: merge the producer, confirm its publish run and
-   the registry's version, then start that consumer against the exact version,
-   with the producer's API and migration notes in its brief. If the producer's
-   publish fails after it merges, the consumer pins the first release that does
-   publish, once its tarball is confirmed to contain the change. Changes that do
-   not depend on a new release still ship in parallel. Use
-   `agent-tool pr checks --wait --head <reviewed-head>` to wait for every check
-   entry.
-6. A request to perform dependency updates includes `update-dependencies` and
-   `ship-pr` through merge and the repository's normal merge-triggered publishing
-   or deployment, unless the user requests a narrower stopping point. Other
-   sweeps stop once each PR is open unless the request authorizes merging.
-   When a sweep merges, follow each repository's CI, merge, and
-   deployment policy; some merges deploy sites or publish packages. npm can take
-   several minutes to list a version after its publish workflow succeeds, so
-   poll before reporting a failed publish. Never weaken a repository's policy to
-   make a sweep uniform. A consumer that needs an unmerged producer release
-   waits and is reported as blocked; never pin it to an unpublished build.
-7. When the harness supports subagents, delegate one checkout per subagent with
-   its checkout path and these rules; do not edit a delegated checkout yourself.
-   Run at most four at a time, and at most two heavy suites
-   ([scheduling](docs/sweeps.md#scheduling)): concurrent validation saturates
-   the machine and causes timing failures. A delegate beaten to its change by
-   an older PR abandons its branch
-   ([orphaned branches](docs/health.md#orphaned-branches)) and records the
-   checkout `unchanged`, naming that PR.
-   Record each repository in the ledger as its state changes with
-   `bun run sweep record <branch> <repo>`: status, commits, PR, validation,
-   reviewer and verdict, publish or deploy, cleanup, or the reason it was
-   unchanged, skipped, blocked, or failed. Record friction as it happens: a
-   step that passed only on a rerun (`--retry`), a substitute tool or reviewer
-   (`--fallback`), a declined review finding (`--declined`), or a step that
-   needed the user (`--manual`), each with a kebab-case cause such as
-   `--retry enospc:<detail>`; [docs/sweeps.md](docs/sweeps.md) defines the
-   fields. Delegates report these to the coordinator or record them with
-   `bun run --cwd <workspace> sweep record`. Finish with
+5. Ship each checkout independently with `ship-pr` using its pinned agent-tool
+   (or `node_modules/.bin/agent-tool --repo checkouts/<name>` when absent).
+   Order producer → consumer releases: merge the producer, confirm its publish
+   run and registry tarball, then start consumers against the exact version.
+   Wait for CI with `agent-tool pr checks --wait --head <reviewed-head>`.
+6. Dependency updates ship through merge and normal merge-triggered publish or
+   deploy unless a narrower scope is requested; other sweeps stop at open PRs
+   unless merging is authorized. Poll npm for propagation after publish; never
+   weaken repo policy or pin unpublished builds (report waiting consumers as
+   blocked).
+7. Delegate one checkout per subagent when supported; do not edit delegated
+   checkouts yourself. Cap at four delegates and two heavy suites at once
+   ([scheduling](docs/sweeps.md#scheduling)). Abandon superseded branches
+   ([orphaned branches](docs/health.md#orphaned-branches)) and record them
+   `unchanged`. Record status, commits, PR, review, and friction
+   (`--retry`, `--fallback`, `--declined`, `--manual` with kebab-case causes;
+   [docs/sweeps.md](docs/sweeps.md)) via `bun run sweep record <branch> <repo>`
+   (or `bun run --cwd <workspace> sweep record`), finishing with
    `bun run sweep report <branch>`.
-8. After the PRs merge, use the `reset` skill in each checkout, then run
-   `bun run sync`. Its `agent-tool repo cleanup <pr> <shipped-head> --apply`
-   prunes the shipped branches; verify the local feature ref is gone unless the
-   request keeps it. Checkouts with an atomic lease keep their stronger
-   cleanup. Prune ephemeral worktrees and named sibling clones after shipping,
-   keeping standing checkouts (`<repo>`, `<repo>2`, ..., `<repo>-hermes`, and
-   `checkouts/<name>`; [ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)).
-   Reinstall documented dependencies and hooks after returning to the default
-   branch. If authorized, `bun run branches <repo...> --apply` prunes every
-   orphaned branch there.
-9. Before the final report, run `bun run sweep retro`. Give each recurring
-   cause a resolution in the repository that owns it: a fix, guidance, or a
-   recorded decision, shipped as its own PR or listed as a follow-up in the
-   report, and record it with `bun run sweep resolve`
-   ([docs/sweeps.md](docs/sweeps.md#retro)). Friction never justifies
-   weakening a repository's policy. When a lesson becomes something matrix or
-   agent-tool can check or perform, replace its prose with the command.
+8. After PRs merge, run `reset` (`agent-tool repo cleanup <pr> <shipped-head> --apply`,
+   honoring stronger cleanup where present), prune ephemeral worktrees/clones
+   while keeping standing checkouts
+   ([ephemeral checkouts](docs/tooling.md#ephemeral-checkouts)), reinstall
+   dependencies/hooks, and run `bun run sync`. If authorized,
+   `bun run branches <repo...> --apply` prunes orphaned branches.
+9. Run `bun run sweep retro` before reporting; resolve recurring causes in the
+   owning repository (shipped PR or listed follow-up) and record with
+   `bun run sweep resolve` ([docs/sweeps.md](docs/sweeps.md#retro)). Never
+   weaken policy for friction; replace prose with commands when possible.
 
 When the request asks for an issue to track a sweep, open it in this workspace's
 repository. Each PR body references it as `Part of <owner>/<repo>#<number>`

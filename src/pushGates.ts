@@ -202,21 +202,27 @@ const SHELL_CONTROL = /(?:^|;)\s*(?:if|then|else|elif|fi|while|until|do|done|cas
 /** A pipe from a command that only prints, such as `printf "%s" "$NEEDS" | tool`: the pipeline's status is the last command's, which this keeps. */
 const EMITTER_PIPE = /(^|[;\n])([ \t]*)(?:echo|printf|cat)\b[^;|\n]*\|(?!\|)/g;
 
+/** Appending stdout to a GitHub Actions workflow file (`>> "$GITHUB_OUTPUT"`, etc.) leaves the command's exit status unchanged. */
+const GITHUB_FILE_APPEND =
+  /(?:(?<=^|\s)1?|(?<![0-9<>|&]))>>\s*(?:"\$(?:GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)|\{GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)\})"|\$(?:GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)|\{GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)\}))(?=$|[\s;])/g;
+
 /**
  * Whether a script is plain commands, separated by newlines, `;`, or `&&`, so
  * its exit status follows its commands'. Anything else (conditionals, loops,
  * `||`, substitution, `set`) could keep a failure from failing the step, and a
  * file cannot show which, so such a script validates nothing. A pipe counts
  * only from a command that only prints, or under `shell: bash`, which GitHub
- * runs with `pipefail`. Single-quoted text, workflow expressions, and
- * `${NAME}` variables are plain words.
+ * runs with `pipefail`, and appending stdout to a GitHub Actions workflow file
+ * (`>> "$GITHUB_OUTPUT"`, etc.) preserves exit status. Single-quoted text,
+ * workflow expressions, and `${NAME}` variables are plain words.
  */
 function plainScript(run: string, pipefail = false): boolean {
   let text = run
     .replace(/'[^'\n]*'/g, quoted => " ".repeat(quoted.length))
     .replace(/\$\{\{[\s\S]*?\}\}/g, "x")
-    .replace(/\$\{\w+\}/g, "x")
     .replace(/&&/g, ";")
+    .replace(GITHUB_FILE_APPEND, " ")
+    .replace(/\$\{\w+\}/g, "x")
     .replace(EMITTER_PIPE, "$1$2");
   if (pipefail) text = text.replace(/(?<!\|)\|(?!\|)/g, ";");
   return !SHELL_SYNTAX.test(text) && !SHELL_CONTROL.test(text);

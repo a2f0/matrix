@@ -169,6 +169,28 @@ describe("ungatedShippingJobs", () => {
     expect(own({ run: "bun test", if: "false" })).toEqual(["publish"]);
   });
 
+  test("allows appending stdout to GitHub Actions workflow files in plain scripts", () => {
+    const gated = (run: string) =>
+      ungatedShippingJobs({ jobs: { ci: job({ steps: [{ run }, { run: "sh scripts/release/waitForCi.sh" }] }), publish: job({ needs: "ci" }) } }, []);
+    const braced = (name: string) => `$\{${name}}`;
+    for (const run of [
+      'sh scripts/release/findNewVersion.sh package.json >> "$GITHUB_OUTPUT"',
+      `echo "release=true" >> "${braced("GITHUB_OUTPUT")}"`,
+      "echo FOO=1 >> $GITHUB_ENV",
+      'echo "/opt/bin" 1>> "$GITHUB_PATH"',
+      'printf "summary\\n" >>"$GITHUB_STEP_SUMMARY"',
+    ])
+      expect(gated(run)).toEqual([]);
+    for (const run of [
+      'sh scripts/release/findNewVersion.sh package.json 2>> "$GITHUB_OUTPUT"',
+      "sh scripts/release/findNewVersion.sh package.json >> output.txt",
+      'sh scripts/release/findNewVersion.sh package.json >> "$GITHUB_OUTPUT" || true',
+      'sh scripts/release/findNewVersion.sh package.json >>> "$GITHUB_OUTPUT"',
+      'sh scripts/release/findNewVersion.sh package.json > "$GITHUB_OUTPUT"',
+    ])
+      expect(gated(run)).toEqual(["publish"]);
+  });
+
   test("counts validation in the shipping job only before it ships", () => {
     const publish = (...runs: Array<string | Record<string, unknown>>) =>
       ungatedShippingJobs({ jobs: { publish: job({ steps: runs.map(run => (typeof run === "string" ? { run } : run)) }) } }, []);
