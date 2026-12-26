@@ -47,11 +47,13 @@
           "src/auditCheckout.ts",
           "src/branches.ts",
           "src/cycleGuards.ts",
+          "src/deps.ts",
           "src/discover.ts",
           "src/gitTransport.ts",
           "src/pushGates.ts",
           "src/secrets.ts",
           "src/superseded.ts",
+          "src/sweepBrief.ts",
           "src/sweepLedger.ts",
           "src/sweepRetro.ts",
           "src/sweeps.ts"

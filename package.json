@@ -13,6 +13,7 @@
     "sync": "bun src/index.ts sync",
     "status": "bun src/index.ts status",
     "discover": "bun src/index.ts discover",
+    "deps": "bun src/index.ts deps",
     "audit": "bun src/index.ts audit",
     "health": "bun src/index.ts health",
     "teardown": "bun src/index.ts teardown",

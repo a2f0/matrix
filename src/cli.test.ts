@@ -81,7 +81,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
     },
     pushGate: () => ({ status: "none", detail: "no pre-push hook" }),
     strictFreshness: () => [],
-    baseHealth: repo => ({ repo, status: "green" }),
+    baseHealth: (_root, repo) => ({ repo, status: "green" }),
     diskSpace: () => ({ free: 200 * GIB, total: 500 * GIB }),
     teardown: () => CLEAN_TEARDOWN,
     branchPrune: (_root, directory) => ({ repo: `a2f0/${path.basename(directory)}`, defaultBranch: "main", deleteBranchOnMerge: true, prune: [], keep: [] }),
@@ -457,13 +457,23 @@ test("dispatches help, and rejects unknown commands and sweep actions", async ()
   }
   for (const action of [[], ["bogus"], ["toString"]]) {
     await expect(main(["sweep", ...action], root, undefined, services)).rejects.toThrow(
-      "Usage: matrix sweep <start|record|report|list|retro|resolve>; see matrix --help.",
+      "Usage: matrix sweep <start|brief|record|report|list|retro|resolve>; see matrix --help.",
     );
   }
   await expect(main(["sweep", "list", "extra"], root, undefined, services)).rejects.toThrow("Usage: matrix sweep list");
   await expect(main(["sweep", "retro", "chore/x", "--last", "2"], root, undefined, services)).rejects.toThrow(
     "sweep retro takes branches or --last, not both.",
   );
+  const depsRun = fakeServices();
+  expect(await main(["deps"], root, undefined, depsRun.services)).toBe(0);
+  expect(JSON.parse(depsRun.writes.join(""))).toMatchObject({ cycles: [], waves: [["a2f0/good", "a2f0/missing"]] });
+
+  const briefRun = fakeServices();
+  expect(await main(["sweep", "brief", "chore/demo", "good", "--remote"], root, undefined, briefRun.services)).toBe(0);
+  expect(JSON.parse(briefRun.writes.join(""))).toMatchObject({
+    branch: "chore/demo",
+    checkouts: [{ repo: "a2f0/good", baseHealth: { status: "green" } }],
+  });
 });
 
 test("deslop scans the workspace and each present checkout, or the named ones, and forwards its flags and status", async () => {

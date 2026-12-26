@@ -26,7 +26,13 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const PULL_REQUEST = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/[1-9][0-9]*$/;
 const ISSUE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+#[1-9][0-9]*$/;
 
-const TEXT_FIELDS = ["reason", "validation", "reviewer", "deploy", "cleanup"] as const;
+export const CANONICAL_REVIEWERS = ["agy", "claude", "codex", "opencode"] as const;
+const REVIEWER_ALIASES: Readonly<Record<string, string>> = {
+  "claude-code": "claude",
+  antigravity: "agy",
+};
+
+const TEXT_FIELDS = ["reason", "validation", "deploy", "cleanup"] as const;
 const OID_FIELDS = ["base", "head", "merge"] as const;
 
 export function oneOf<T extends string>(values: readonly T[], value: string, field: string): T {
@@ -59,11 +65,19 @@ function pullRequest(value: string): string {
   return value;
 }
 
+function normalizeReviewer(value: string): string {
+  const cleaned = text(value, "reviewer");
+  const lower = cleaned.toLowerCase();
+  if ((CANONICAL_REVIEWERS as readonly string[]).includes(lower)) return lower;
+  return REVIEWER_ALIASES[lower] ?? cleaned;
+}
+
 /** The single-valued `sweep record` options, each validated by its field's rule. */
 function parseValues(values: Record<string, string>): EntryUpdate {
   const update: EntryUpdate = {};
   if (values.status !== undefined) update.status = oneOf(STATUSES, values.status, "status");
   if (values.verdict !== undefined) update.verdict = oneOf(VERDICTS, values.verdict.toUpperCase(), "verdict");
+  if (values.reviewer !== undefined) update.reviewer = normalizeReviewer(values.reviewer);
   for (const field of TEXT_FIELDS) if (values[field] !== undefined) update[field] = text(values[field], field);
   for (const field of OID_FIELDS) if (values[field] !== undefined) update[field] = commitId(values[field], field);
   if (values.pr !== undefined) update.pr = pullRequest(values.pr);

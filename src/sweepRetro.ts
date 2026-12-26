@@ -63,13 +63,30 @@ function listResolutions(root: string): Resolution[] {
     .sort((left, right) => left.at.localeCompare(right.at));
 }
 
+/** Synonymous provider-specific causes normalized to one shared cause in retro and warnings. */
+const CAUSE_ALIASES: Readonly<Record<string, string>> = {
+  "codex-quota": "reviewer-quota",
+  "agy-quota": "reviewer-quota",
+  "claude-quota": "reviewer-quota",
+  "opencode-quota": "reviewer-quota",
+  "codex-unavailable": "reviewer-unavailable",
+  "agy-unavailable": "reviewer-unavailable",
+  "claude-unavailable": "reviewer-unavailable",
+  "opencode-unavailable": "reviewer-unavailable",
+};
+
+/** Normalize synonymous provider-specific friction causes so retro groups them together. */
+export function canonicalCause(cause: string): string {
+  return CAUSE_ALIASES[cause] ?? cause;
+}
+
 /** Causes earlier ledgers used, by kind, so a new spelling of an old cause can be caught. */
 export function knownCauses(root: string): Map<EventKind, Set<string>> {
   const known = new Map<EventKind, Set<string>>();
   for (const { repos } of listSweeps(root)) {
     for (const event of repos.flatMap(entry => entry.events)) {
       const causes = known.get(event.kind) ?? new Set<string>();
-      causes.add(event.cause);
+      causes.add(canonicalCause(event.cause));
       known.set(event.kind, causes);
     }
   }
@@ -84,6 +101,8 @@ export interface RetroOptions {
   minRepos?: number;
   /** ...or this many sweeps. */
   minSweeps?: number;
+  /** When true, also keep unresolved recurring causes from sweeps older than `last`. */
+  includeOlderUnresolved?: boolean;
 }
 
 export interface Recurrence {
@@ -122,12 +141,13 @@ interface CauseGroup {
   lastSeen: string;
 }
 
-/** Count one friction event under its kind and cause. */
+/** Count one friction event under its kind and canonical cause. */
 function addEvent(groups: Map<string, CauseGroup>, branch: string, repo: string, event: SweepEvent): void {
-  const key = `${event.kind}:${event.cause}`;
+  const cause = canonicalCause(event.cause);
+  const key = `${event.kind}:${cause}`;
   const group = groups.get(key) ?? {
     kind: event.kind,
-    cause: event.cause,
+    cause,
     occurrences: 0,
     repos: new Set(),
     sweeps: new Set(),
@@ -162,7 +182,7 @@ function unfinishedEntry(branch: string, entry: RepoEntry): Retro["unfinished"][
 
 /** A group as reported, with the newest resolution recorded after it last happened. */
 function recurrence(group: CauseGroup, resolutions: Resolution[]): Recurrence {
-  const resolution = resolutions.filter(entry => entry.kind === group.kind && entry.cause === group.cause && entry.at > group.lastSeen).at(-1);
+  const resolution = resolutions.filter(entry => entry.kind === group.kind && canonicalCause(entry.cause) === group.cause && entry.at > group.lastSeen).at(-1);
   return {
     kind: group.kind,
     cause: group.cause,
@@ -175,29 +195,50 @@ function recurrence(group: CauseGroup, resolutions: Resolution[]): Recurrence {
   };
 }
 
+function sortRecurrences(items: Recurrence[]): Recurrence[] {
+  return items.sort((left, right) => right.occurrences - left.occurrences || `${left.kind}:${left.cause}`.localeCompare(`${right.kind}:${right.cause}`));
+}
+
+function collectGroups(reports: readonly ReturnType<typeof listSweeps>[number][]): Map<string, CauseGroup> {
+  const groups = new Map<string, CauseGroup>();
+  for (const { sweep, repos } of reports) {
+    for (const entry of repos) {
+      for (const event of entry.events) addEvent(groups, sweep.branch, entry.repo, event);
+    }
+  }
+  return groups;
+}
+
 /** Group friction across sweeps so recurring causes surface as lesson candidates. */
 export function retro(root: string, options: RetroOptions = {}): Retro {
-  const { branches = [], last = 5, minRepos = 2, minSweeps = 2 } = options;
-  const reports = branches.length > 0 ? branches.map(branch => sweepReport(root, branch)) : listSweeps(root).slice(0, last);
-  const groups = new Map<string, CauseGroup>();
+  const { branches = [], last = 5, minRepos = 2, minSweeps = 2, includeOlderUnresolved = false } = options;
+  const allReports = branches.length > 0 ? branches.map(branch => sweepReport(root, branch)) : listSweeps(root);
+  const reports = branches.length > 0 ? allReports : allReports.slice(0, last);
+  const groups = collectGroups(reports);
   const reviews: Retro["reviews"] = { verdicts: {}, reviewers: {} };
   const unfinished: Retro["unfinished"] = [];
   for (const { sweep, repos } of reports) {
     for (const entry of repos) {
-      for (const event of entry.events) addEvent(groups, sweep.branch, entry.repo, event);
       tallyReview(reviews, entry);
       const remaining = unfinishedEntry(sweep.branch, entry);
       if (remaining) unfinished.push(remaining);
     }
   }
   const resolutions = listResolutions(root);
-  const recurrences = [...groups.values()]
-    .map(group => recurrence(group, resolutions))
-    .sort((left, right) => right.occurrences - left.occurrences || `${left.kind}:${left.cause}`.localeCompare(`${right.kind}:${right.cause}`));
+  const recurrences = sortRecurrences([...groups.values()].map(group => recurrence(group, resolutions)));
   const recurs = (group: Recurrence) => group.repos.length >= minRepos || group.sweeps.length >= minSweeps;
+  const recurring = recurrences.filter(group => recurs(group) && !group.resolution);
+  if (includeOlderUnresolved && branches.length === 0 && allReports.length > reports.length) {
+    const seenKeys = new Set(recurring.map(group => `${group.kind}:${group.cause}`));
+    const older = [...collectGroups(allReports).values()]
+      .map(group => recurrence(group, resolutions))
+      .filter(group => recurs(group) && !group.resolution && !seenKeys.has(`${group.kind}:${group.cause}`));
+    recurring.push(...older);
+    sortRecurrences(recurring);
+  }
   return {
     sweeps: reports.map(({ sweep }) => sweep.branch),
-    recurring: recurrences.filter(group => recurs(group) && !group.resolution),
+    recurring,
     resolved: recurrences.filter(group => recurs(group) && group.resolution),
     isolated: recurrences.filter(group => !recurs(group)),
     reviews,
