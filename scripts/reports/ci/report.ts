@@ -6,8 +6,8 @@ import { parseArgs } from "node:util";
 import { runGh } from "../../../src/gh";
 import { checkoutPath } from "../../../src/manifest";
 import { isDate } from "../contributions/history";
-import { defaultRepoArtifactPath, parseRepoArg, writeFileAtomic } from "../shared/publish";
-import { createR2ObjectStore, type RemoteStore, resolveR2PullTarget } from "../shared/r2";
+import { defaultRepoArtifactPath, parseRepoArg, runReportCli, writeFileAtomic } from "../shared/publish";
+import { type RemoteStore, resolveMirrorRemote } from "../shared/r2";
 import { buildCiTimingsSummary, type CiWorkflowConfig } from "./aggregate";
 import { assertCiTimingsSummary } from "./schema";
 import {
@@ -287,14 +287,6 @@ export async function generateCiReport(options: CiReportOptions): Promise<CiRepo
   return { outPath: options.outPath, generatedAt: summary.generatedAt, workflows: updated.map(item => item.receipt), mirroredKeys };
 }
 
-function resolveRemote(mirrorR2: boolean, envFile: string | undefined): CiReportOptions["remote"] {
-  if (envFile && !mirrorR2) throw new Error("--r2-env-file requires --mirror-r2.");
-  if (!mirrorR2) return null;
-  const target = resolveR2PullTarget({ envFile });
-  if (!target) throw new Error("R2 configuration is required with --mirror-r2.");
-  return { store: createR2ObjectStore(target), prefix: target.prefix };
-}
-
 function validSince(since: string | undefined): string | undefined {
   if (since !== undefined && !isDate(since)) {
     throw new Error(`--since must be a YYYY-MM-DD date, not '${since}'.`);
@@ -352,17 +344,12 @@ async function runInner(argv: string[]): Promise<number> {
     since: validSince(values.since),
     imports: (values.import ?? []).map(file => path.resolve(file)),
     turboCache: values["turbo-cache"],
-    remote: resolveRemote(values["mirror-r2"], resolved(values["r2-env-file"])),
+    remote: resolveMirrorRemote(values["mirror-r2"], resolved(values["r2-env-file"])),
   });
   process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
   return 0;
 }
 
-export async function run(argv: string[]): Promise<number> {
-  try {
-    return await runInner(argv);
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
-  }
+export function run(argv: string[]): Promise<number> {
+  return runReportCli(() => runInner(argv));
 }

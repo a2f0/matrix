@@ -4,7 +4,7 @@ import { includingWorkspace, matrixScope } from "../../../skills/merged-commits/
 import { git } from "../../../src/git";
 import { loadManifest, parseGitHubRepo } from "../../../src/manifest";
 import { reviewLedgerDir } from "../../../src/reviewSync";
-import { artifactsRoot, writeFileAtomic } from "../shared/publish";
+import { artifactsRoot, runReportCli, writeFileAtomic } from "../shared/publish";
 import { resolveR2PullTarget } from "../shared/r2";
 import { buildPublicReviewsSummary } from "./aggregate";
 import { type FetchRepoPrs, fetchRepoPrsViaGh, type GitHubPrRecord } from "./githubPrs";
@@ -267,11 +267,6 @@ async function runInner(argv: string[]): Promise<number> {
   return 0;
 }
 
-export async function run(argv: string[]): Promise<number> {
-  try {
-    return await runInner(argv);
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
-  }
+export function run(argv: string[]): Promise<number> {
+  return runReportCli(() => runInner(argv));
 }

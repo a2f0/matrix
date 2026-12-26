@@ -210,7 +210,7 @@ export function scopedCacheDir(baseCacheDir: string, target: R2PullTarget): stri
 }
 
 /** Build a `RemoteStore` backed by an `R2PullTarget`. */
-export function createR2ObjectStore(target: R2PullTarget): RemoteStore {
+function createR2ObjectStore(target: R2PullTarget): RemoteStore {
   const client = makeR2Client(target);
   return {
     async read(key) {
@@ -221,4 +221,13 @@ export function createR2ObjectStore(target: R2PullTarget): RemoteStore {
       await client.write(key, text, { type: "application/json" });
     },
   };
+}
+
+/** Resolve optional `--mirror-r2` + `--r2-env-file` flags into a `RemoteStore` target, rejecting `--r2-env-file` without `--mirror-r2`. */
+export function resolveMirrorRemote(mirrorR2: boolean, envFile: string | undefined): { readonly store: RemoteStore; readonly prefix: string } | null {
+  if (envFile && !mirrorR2) throw new Error("--r2-env-file requires --mirror-r2.");
+  if (!mirrorR2) return null;
+  const target = resolveR2PullTarget({ envFile });
+  if (!target) throw new Error("R2 configuration is required with --mirror-r2.");
+  return { store: createR2ObjectStore(target), prefix: target.prefix };
 }
