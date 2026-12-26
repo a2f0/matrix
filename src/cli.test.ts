@@ -81,7 +81,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
     },
     pushGate: () => ({ status: "none", detail: "no pre-push hook" }),
     strictFreshness: () => [],
-    baseHealth: repo => ({ repo, status: "green" }),
+    baseHealth: (_root, repo) => ({ repo, status: "green" }),
     diskSpace: () => ({ free: 200 * GIB, total: 500 * GIB }),
     teardown: () => CLEAN_TEARDOWN,
     branchPrune: (_root, directory) => ({ repo: `a2f0/${path.basename(directory)}`, defaultBranch: "main", deleteBranchOnMerge: true, prune: [], keep: [] }),
@@ -353,6 +353,12 @@ test("sweep record warns about a new cause, and resolve quiets a recurring one",
   expect(warnings).toEqual([
     "Note: 'host-load' is a new retry cause; earlier ledgers use machine-load. Reuse one when it names the same cause, so retro can group them.\n",
   ]);
+  warnings.length = 0;
+  expect(await main(["sweep", "record", "chore/two", "good", "--reviewer", "custom-bot", "--fallback", "codex-quota"], root, undefined, services)).toBe(0);
+  expect(warnings).toEqual([
+    "Note: 'custom-bot' is not a canonical reviewer (agy, claude, codex, opencode); use the reviewer harness name so retro tallies stay grouped.\n",
+    "Note: 'codex-quota' is an alias for 'reviewer-quota'; retro groups it under 'reviewer-quota'. Prefer 'reviewer-quota' directly.\n",
+  ]);
 
   const retroOf = async () => {
     const run = fakeServices();
@@ -457,13 +463,34 @@ test("dispatches help, and rejects unknown commands and sweep actions", async ()
   }
   for (const action of [[], ["bogus"], ["toString"]]) {
     await expect(main(["sweep", ...action], root, undefined, services)).rejects.toThrow(
-      "Usage: matrix sweep <start|record|report|list|retro|resolve>; see matrix --help.",
+      "Usage: matrix sweep <start|brief|record|report|list|retro|resolve>; see matrix --help.",
     );
   }
   await expect(main(["sweep", "list", "extra"], root, undefined, services)).rejects.toThrow("Usage: matrix sweep list");
   await expect(main(["sweep", "retro", "chore/x", "--last", "2"], root, undefined, services)).rejects.toThrow(
     "sweep retro takes branches or --last, not both.",
   );
+  const depsRun = fakeServices();
+  expect(await main(["deps"], root, undefined, depsRun.services)).toBe(0);
+  expect(JSON.parse(depsRun.writes.join(""))).toMatchObject({ cycles: [], waves: [["a2f0/good"]], missing: ["a2f0/missing"] });
+
+  const depsMd = fakeServices();
+  expect(await main(["deps", "--markdown"], root, undefined, depsMd.services)).toBe(0);
+  expect(depsMd.writes.join("")).toContain("# Internal dependency graph");
+
+  // sweep brief without repo names defaults to the existing ledger's subset of repos.
+  const ledgerRun = fakeServices();
+  expect(await main(["sweep", "start", "chore/subset", "good"], root, undefined, ledgerRun.services)).toBe(0);
+  const briefFromLedger = fakeServices();
+  expect(await main(["sweep", "brief", "chore/subset", "--remote"], root, undefined, briefFromLedger.services)).toBe(0);
+  expect(JSON.parse(briefFromLedger.writes.join(""))).toMatchObject({
+    branch: "chore/subset",
+    checkouts: [{ repo: "a2f0/good", ledgerStatus: "pending", baseHealth: { status: "green" } }],
+  });
+
+  const briefMd = fakeServices();
+  expect(await main(["sweep", "brief", "chore/subset", "--markdown"], root, undefined, briefMd.services)).toBe(0);
+  expect(briefMd.writes.join("")).toContain("# Sweep briefs: `chore/subset`");
 });
 
 test("deslop scans the workspace and each present checkout, or the named ones, and forwards its flags and status", async () => {

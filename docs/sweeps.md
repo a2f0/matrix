@@ -8,6 +8,7 @@ command.
 
 ```sh
 bun run sweep start chore/topic --topic "Describe the change" [repo...]
+bun run sweep brief chore/topic [repo...] [--remote] [--markdown]
 bun run sweep record chore/topic dnbm --status open --head <oid> --pr <url>
 bun run sweep record chore/topic dnbm --status merged --merge <oid> \
   --reviewer codex --verdict CLEAN --retry enospc:"bun install ran out of space"
@@ -90,12 +91,15 @@ earlier ledgers use. Common causes:
 
 ## Retro
 
-`sweep retro` reads the newest five ledgers, or the branches you name, and
-reports:
+`sweep retro` reads the newest five ledgers, or the branches you name, groups
+provider-specific aliases for `agy`, `claude`, `codex`, and `opencode`
+(`<provider>-quota` under `reviewer-quota`, `<provider>-unavailable` under
+`reviewer-unavailable`), and reports:
 
 - `recurring`: causes seen in at least two repositories or two sweeps, with
   every repository, sweep, and detail, and no resolution recorded since they
-  last happened;
+  last happened (`bun run health` also keeps unresolved recurring causes from
+  sweeps older than the newest five so none drop off silently);
 - `resolved`: recurring causes with such a resolution;
 - `isolated`: causes seen once;
 - `reviews`: verdict and reviewer counts;
@@ -146,6 +150,12 @@ run `gradle --stop` or `./gradlew --stop` during a sweep: it stops every daemon
 of that Gradle version, including other delegates' builds.
 
 ## Delegate briefs
+
+`bun run sweep brief <branch> [repo...] [--remote] [--markdown]` builds a
+structured brief for each target checkout directly from its files (`.mise.toml`
+tool `PATH` directories, `rust-toolchain.toml`, `agent-tool.json`, commitlint
+limits, install drift, internal producer/consumer dependencies from
+`bun run deps`, ledger notes, and optional `--remote` `repo base-health`).
 
 A delegate's brief names each checkout's commit limits: the subject length in
 its `agent-tool.json` or commitlint config (50 in several checkouts, 72 in

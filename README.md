@@ -89,7 +89,10 @@ reinstall dependencies there, which `sync` never does.
 agent guidance, ignore rules, agent-tool adoption, output capture, README
 structure, brand images, and stale copies of commands that agent-tool replaced.
 It reports failing repositories by rule and never changes a checkout; see
-[checkout audit](docs/audit.md). `health` rolls status, the audit, discovery,
+[checkout audit](docs/audit.md). `deps` maps internal `@a2f0/*`
+producer-to-consumer package dependencies, topological shipping waves, and
+stale npm or Git-SHA pins across the workspace and checkouts. `health` rolls
+status, the audit, discovery,
 and recurring sweep friction into one report of suggested next steps, meant to
 run on a schedule; see [health report](docs/health.md).
 [Bootstrapping Hermes](docs/hermes.md) sets up Hermes and its scheduled jobs on

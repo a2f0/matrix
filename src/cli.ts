@@ -6,6 +6,7 @@ import { type AuditContext, audit, needsAgentToolRegistry, needsPushGateCheck, t
 import { type Checkout, openCheckout } from "./auditCheckout";
 import { parsePruneReport, type RemoteBranches, readPruneRun, summarizePrune } from "./branches";
 import { type CheckoutStatus, checkoutStatus, staleInstalls, syncRepo, unmanagedCheckouts, workspaceInstall } from "./checkouts";
+import { inspectDeps, markdownDeps } from "./deps";
 import { byName, listOwnerReposAsync, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
 import { type GitTransport, inspectGitTransport } from "./gitTransport";
@@ -17,9 +18,10 @@ import { managedSkillNames, shadowingSkills } from "./personalSkills";
 import { type PushGateResult, strictFreshness } from "./pushGates";
 import { inspectReviewSync, type ReviewSyncHealth } from "./reviewSync";
 import { deployAll, secretsRoot } from "./secrets";
-import { listSweeps } from "./sweepLedger";
-import { knownCauses, recordResolution, retro } from "./sweepRetro";
-import { markdownReport, parseUpdate, recordEntry, startSweep, sweepReport } from "./sweeps";
+import { type BriefBaseHealth, buildSweepBriefs, markdownBriefs } from "./sweepBrief";
+import { listSweeps, loadSweep, sweepDirectory } from "./sweepLedger";
+import { canonicalCause, knownCauses, recordResolution, retro } from "./sweepRetro";
+import { CANONICAL_REVIEWERS, markdownReport, parseUpdate, recordEntry, startSweep, sweepReport } from "./sweeps";
 import { type AgentToolTeardown, isAgentToolTeardown, teardownAll } from "./teardown";
 import { errorMessage } from "./text";
 
@@ -30,6 +32,8 @@ export const HELP = `Usage: matrix <command>
   sync [repo...]        Clone missing checkouts, fetch, and fast-forward clean default branches
   status [repo...]      Report branch, local changes, and distance from origin's default branch
   discover [--apply]    Compare matrix.json with the owner's repositories; --apply adds new ones
+  deps [repo...] [--markdown]
+                        Inspect internal producer-to-consumer package dependencies, waves, and stale pins
   audit [repo...] [--rule id]... [--remote]
                         Check checkouts against matrix standards; --remote adds registry rules
   health [--remote] [--markdown]
@@ -39,6 +43,8 @@ export const HELP = `Usage: matrix <command>
                         secrets and variables; --apply sets them (nothing is deleted)
   sweep start <branch> [--topic text] [--issue owner/repo#n] [repo...]
                         Open a ledger; ready checkouts are pending, the rest skipped with a reason
+  sweep brief <branch> [repo...] [--remote] [--markdown]
+                        Generate per-checkout delegate briefs (pinned tool PATHs, policy, deps, base-health)
   sweep record <branch> <repo> [--status s] [--reason text] [--base oid] [--head oid]
                         [--pr url] [--merge oid] [--validation text] [--reviewer name]
                         [--verdict v] [--deploy text] [--cleanup text] [--note text]...
@@ -450,9 +456,19 @@ interface CommandContext {
 
 type Handler = (args: string[], context: CommandContext) => MaybePromise<number>;
 
-/** Retro groups friction by exact cause, so a new spelling of an old cause hides a recurrence. */
-function warnNewCauses(services: Services, known: Map<string, Set<string>>, events: Array<{ kind: string; cause: string }>): void {
+/** Retro groups friction by exact cause, so a new spelling or alias hides a recurrence. */
+function warnRecordHygiene(services: Services, known: Map<string, Set<string>>, events: Array<{ kind: string; cause: string }>, reviewer?: string): void {
+  if (reviewer && !(CANONICAL_REVIEWERS as readonly string[]).includes(reviewer)) {
+    services.warn(
+      `Note: '${reviewer}' is not a canonical reviewer (${CANONICAL_REVIEWERS.join(", ")}); use the reviewer harness name so retro tallies stay grouped.\n`,
+    );
+  }
   for (const event of events) {
+    const canonical = canonicalCause(event.cause);
+    if (canonical !== event.cause) {
+      services.warn(`Note: '${event.cause}' is an alias for '${canonical}'; retro groups it under '${canonical}'. Prefer '${canonical}' directly.\n`);
+      continue;
+    }
     const earlier = [...(known.get(event.kind) ?? [])].sort();
     if (earlier.length > 0 && !earlier.includes(event.cause)) {
       services.warn(
@@ -475,6 +491,32 @@ const SWEEP_ACTIONS = new Map<string, Handler>([
     },
   ],
   [
+    "brief",
+    async (rest, { root, manifest, services, output }) => {
+      const { positional, booleans } = parseOptions(rest, { remote: "boolean", markdown: "boolean" }, "sweep brief");
+      const [branch, ...names] = positional;
+      usage(branch !== undefined, "Usage: matrix sweep brief <branch> [repo...] [--remote] [--markdown]");
+      const ledgerDir = sweepDirectory(root, branch!);
+      const repos = names.length > 0 ? selectRepos(manifest, names) : existsSync(ledgerDir) ? loadSweep(root, branch!).sweep.repos : manifest.repos;
+      const statusOf = statusReader(root, manifest);
+      const deps = inspectDeps(root, manifest.repos, repos);
+      let healthMap: Map<string, BriefBaseHealth> | undefined;
+      if (booleans.has("remote")) {
+        const present = repos.filter(repo => statusOf(repo).present);
+        const entries = await mapConcurrent(
+          present,
+          FLEET_CONCURRENCY,
+          async repo => [repo, await services.baseHealth(root, repo, checkoutPath(root, repo))] as const,
+        );
+        healthMap = new Map(entries);
+      }
+      const briefReport = buildSweepBriefs(root, branch!, repos, statusOf, { deps, ...(healthMap && { baseHealth: healthMap }) });
+      if (booleans.has("markdown")) services.write(markdownBriefs(briefReport));
+      else output(briefReport);
+      return 0;
+    },
+  ],
+  [
     "record",
     (rest, { root, services, output }) => {
       const { positional, values, lists } = parseOptions(rest, RECORD_FLAGS, "sweep record");
@@ -483,7 +525,7 @@ const SWEEP_ACTIONS = new Map<string, Handler>([
       usage(Object.keys(update).length > 0, "sweep record needs at least one field to record.");
       const known = update.events ? knownCauses(root) : new Map();
       output(recordEntry(root, positional[0]!, positional[1]!, update));
-      warnNewCauses(services, known, update.events ?? []);
+      warnRecordHygiene(services, known, update.events ?? [], update.reviewer);
       return 0;
     },
   ],
@@ -601,6 +643,17 @@ const COMMANDS = new Map<string, Handler>([
     },
   ],
   [
+    "deps",
+    (args, { root, manifest, services, output }) => {
+      const { positional, booleans } = parseOptions(args, { markdown: "boolean" }, "deps");
+      const selected = positional.length > 0 ? selectRepos(manifest, positional) : undefined;
+      const report = inspectDeps(root, manifest.repos, selected);
+      if (booleans.has("markdown")) services.write(markdownDeps(report));
+      else output(report);
+      return 0;
+    },
+  ],
+  [
     "audit",
     async (args, { root, manifest, services, output }) => {
       const { positional, lists, booleans } = parseOptions(args, { rule: "list", remote: "boolean" }, "audit");
@@ -654,7 +707,7 @@ const COMMANDS = new Map<string, Handler>([
         workspaceInstall: workspaceInstall(root),
         unmanaged,
         audit: audit(root, manifest.repos, rules, statusOf, auditData.context, auditData.checkouts),
-        retro: retro(root),
+        retro: retro(root, { includeOlderUnresolved: true }),
         disk: services.diskSpace(root),
         git: services.gitTransport(root),
         running,
@@ -674,7 +727,7 @@ const COMMANDS = new Map<string, Handler>([
     "sweep",
     ([action, ...rest], context) => {
       const handler = action === undefined ? undefined : SWEEP_ACTIONS.get(action);
-      if (!handler) throw new Error("Usage: matrix sweep <start|record|report|list|retro|resolve>; see matrix --help.");
+      if (!handler) throw new Error("Usage: matrix sweep <start|brief|record|report|list|retro|resolve>; see matrix --help.");
       return handler(rest, context);
     },
   ],

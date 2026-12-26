@@ -458,6 +458,29 @@ describe("retro", () => {
     expect(retro(root, { branches: ["chore/first"], minRepos: 3 }).recurring).toEqual([]);
   });
 
+  test("normalizes reviewer aliases, canonicalizes provider quota/unavailable causes, and keeps older unresolved recurrences when requested", () => {
+    expect(parseUpdate({ reviewer: "Claude-Code" }, {}).reviewer).toBe("claude");
+    expect(parseUpdate({ reviewer: "Antigravity" }, {}).reviewer).toBe("agy");
+    // Inherited Object.prototype names must never resolve to functions.
+    expect(parseUpdate({ reviewer: "constructor" }, {}).reviewer).toBe("constructor");
+
+    // Sweep 1 (oldest, outside last: 5 window once 5 newer sweeps exist) has an unresolved recurring cause.
+    start("chore/s1", ["a2f0/one", "a2f0/two"], 0);
+    recordEntry(root, "chore/s1", "one", parseUpdate({ status: "merged", reviewer: "Claude" }, { fallback: ["codex-quota:429"] }), at(1));
+    recordEntry(root, "chore/s1", "two", parseUpdate({ status: "merged", reviewer: "agy" }, { fallback: ["agy-quota:limit"] }), at(2));
+    for (let index = 2; index <= 6; index++) {
+      start(`chore/s${index}`, ["a2f0/one"], index * 10);
+      recordEntry(root, `chore/s${index}`, "one", parseUpdate({ status: "merged" }, {}), at(index * 10 + 1));
+    }
+
+    // Default last=5 retro only sees sweeps s6..s2, so s1's recurrence is outside the window.
+    expect(retro(root).recurring).toEqual([]);
+    // With includeOlderUnresolved (used by health), s1's unresolved recurrence stays surfaced under canonical cause `reviewer-quota`.
+    const withOlder = retro(root, { includeOlderUnresolved: true });
+    expect(withOlder.sweeps).toEqual(["chore/s6", "chore/s5", "chore/s4", "chore/s3", "chore/s2"]);
+    expect(withOlder.recurring.map(group => [group.kind, group.cause, group.occurrences])).toEqual([["fallback", "reviewer-quota", 2]]);
+  });
+
   test("describes why a checkout is not ready", () => {
     expect(notReady(ready("a2f0/one"))).toBeUndefined();
     expect(notReady({ ...ready("a2f0/one"), branch: null })).toBe("detached HEAD");
