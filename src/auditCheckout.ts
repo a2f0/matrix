@@ -103,6 +103,8 @@ function prefixMatcher(pattern: string, icase: boolean): (file: string) => boole
 
 /** Relative dot segments (`.`, `..`, `./foo`, `a/./b`) delegate to Git for exact pathspec normalization. */
 const RELATIVE_SEGMENT = /(?:^|\/)\.\.?(?:\/|$)/;
+// In Git :(glob), ** not occupying a full path segment (such as a**b or foo**/bar) behaves like *; delegate to Git.
+const PARTIAL_DOUBLE_STAR = /(?:[^/]\*\*|\*\*[^/])/;
 
 /**
  * Parse a Git pathspec into an in-memory predicate over tracked paths, or
@@ -114,6 +116,7 @@ function parsePathspec(spec: string): ParsedPathspec | undefined {
   const { exclude, literal, glob, icase, pattern } = magic;
   if (RELATIVE_SEGMENT.test(pattern)) return undefined;
   if (!literal && /[[\\]/.test(pattern)) return undefined;
+  if (glob && PARTIAL_DOUBLE_STAR.test(pattern)) return undefined;
   if (literal || !/[*?]/.test(pattern)) return { exclude, match: prefixMatcher(pattern, icase) };
   const regex = globRegExp(pattern, glob, icase);
   return { exclude, match: file => regex.test(file) };
@@ -172,7 +175,7 @@ export function openCheckout(repo: string, directory: string, defaultBranch = "m
 }
 
 /** Test files by name. */
-export const TEST_FILE = /\.(test|spec)\.[cm]?[jt]s$/;
+export const TEST_FILE = /.(test|spec).[cm]?[jt]s$/;
 /** Test files, and anything under a test or fixture directory. */
 export const TEST_PATH = new RegExp(String.raw`(^|\/)(tests?|__tests__|fixtures?)\/|` + TEST_FILE.source);
 

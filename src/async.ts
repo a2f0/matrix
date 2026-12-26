@@ -148,20 +148,18 @@ async function killAndWait(proc: ReturnType<typeof Bun.spawn>, graceMs: number):
   }
 }
 
-/** Wait for `proc.exited` up to `timeout` ms, returning true when the timeout fired first. */
-async function waitWithTimeout(proc: ReturnType<typeof Bun.spawn>, timeout: number): Promise<boolean> {
-  let expired = false;
+/** Race `completed` against `timeout` ms, returning `completed`'s result or undefined when the deadline fires first. */
+async function raceWithTimeout(completed: Promise<ExecResult>, timeout: number): Promise<ExecResult | undefined> {
   let termTimer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<void>(resolve => {
-    termTimer = setTimeout(() => {
-      expired = true;
-      resolve();
-    }, timeout);
+  const timedOut = new Promise<undefined>(resolve => {
+    termTimer = setTimeout(() => resolve(undefined), timeout);
     termTimer.unref?.();
   });
-  await Promise.race([proc.exited.then(() => undefined), timedOut]);
-  if (termTimer !== undefined) clearTimeout(termTimer);
-  return expired;
+  try {
+    return await Promise.race([completed, timedOut]);
+  } finally {
+    if (termTimer !== undefined) clearTimeout(termTimer);
+  }
 }
 
 async function finishExecution(proc: ReturnType<typeof Bun.spawn>, stdout: StreamRead, stderr: StreamRead): Promise<ExecResult> {
@@ -186,9 +184,11 @@ export async function execAsync(command: string, args: string[], options: ExecOp
   }
   const stdout = readStream(proc.stdout as ReadableStream<Uint8Array>);
   const stderr = readStream(proc.stderr as ReadableStream<Uint8Array>);
+  const completed = finishExecution(proc, stdout, stderr);
   const timeout = options.timeout;
-  if (timeout === undefined || timeout <= 0) return finishExecution(proc, stdout, stderr);
-  if (!(await waitWithTimeout(proc, timeout))) return finishExecution(proc, stdout, stderr);
+  if (timeout === undefined || timeout <= 0) return completed;
+  const result = await raceWithTimeout(completed, timeout);
+  if (result !== undefined) return result;
   await killAndWait(proc, options.killGraceMs ?? 2_000);
   await Promise.all([stdout.cancel(), stderr.cancel()]);
   const [out, err] = await Promise.all([stdout.promise, stderr.promise]);

@@ -74,14 +74,26 @@ describe("async concurrency helpers", () => {
     expect(missing.error).toBeInstanceOf(Error);
     expect(missing.status).toBeNull();
 
+    // A direct child that exits while a grandchild keeps stdout open must still time out promptly.
     const started = performance.now();
-    const slow = await execAsync("sh", ["-c", "sleep 5 & wait"], { timeout: 60, killGraceMs: 50 });
-    expect(performance.now() - started).toBeLessThan(1_500);
-    expect(slow.status).toBeNull();
-    expect((slow.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
+    const pipeHeld = await execAsync("sh", ["-c", "sleep 5 & echo $!"], { timeout: 150, killGraceMs: 50 });
+    const grandchildPid = Number(pipeHeld.stdout.trim());
+    try {
+      expect(performance.now() - started).toBeLessThan(1_500);
+      expect(pipeHeld.status).toBeNull();
+      expect((pipeHeld.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
+    } finally {
+      if (Number.isInteger(grandchildPid) && grandchildPid > 0) {
+        try {
+          process.kill(grandchildPid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
+    }
 
     // A child that traps SIGTERM must be escalated to SIGKILL and dead before execAsync returns.
-    const trapped = await execAsync("sh", ["-c", 'trap "" TERM; echo $$; sleep 10'], { timeout: 60, killGraceMs: 60 });
+    const trapped = await execAsync("sh", ["-c", 'trap "" TERM; echo $$; exec sleep 10'], { timeout: 300, killGraceMs: 80 });
     expect(trapped.status).toBeNull();
     expect((trapped.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
     const pid = Number(trapped.stdout.trim());
