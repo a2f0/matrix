@@ -24,8 +24,8 @@ export const BRANCH_APPLY_CONCURRENCY = 4;
 /** A semaphore that runs at most `limit` async tasks at once, preserving FIFO wake order. */
 export interface Limiter {
   run<T>(task: () => MaybePromise<T>): Promise<T>;
-  /** Cancel queued tasks so a failed sibling stops launching new subprocesses. */
-  cancel(): void;
+  /** Cancel queued tasks so a failed sibling stops launching new subprocesses; keeps the first reason. */
+  cancel(reason?: unknown): void;
 }
 
 class CancelledError extends Error {
@@ -38,24 +38,20 @@ export function createLimiter(limit: number): Limiter {
   const max = Math.max(1, Math.floor(limit));
   let active = 0;
   let cancelled = false;
-  const queue: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  let cancelReason: unknown;
+  const queue: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
   const acquire = async () => {
-    if (cancelled) throw new CancelledError();
+    if (cancelled) throw cancelReason;
     if (active < max) {
       active++;
       return;
     }
     await new Promise<void>((resolve, reject) => queue.push({ resolve, reject }));
-    if (cancelled) throw new CancelledError();
   };
   const release = () => {
     active--;
     const next = queue.shift();
     if (!next) return;
-    if (cancelled) {
-      next.reject(new CancelledError());
-      return;
-    }
     active++;
     next.resolve();
   };
@@ -68,9 +64,12 @@ export function createLimiter(limit: number): Limiter {
         release();
       }
     },
-    cancel() {
-      cancelled = true;
-      while (queue.length > 0) queue.shift()!.reject(new CancelledError());
+    cancel(reason?: unknown) {
+      if (!cancelled) {
+        cancelled = true;
+        cancelReason = reason ?? new CancelledError();
+      }
+      while (queue.length > 0) queue.shift()!.reject(cancelReason);
     },
   };
 }

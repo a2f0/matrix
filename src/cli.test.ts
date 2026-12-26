@@ -720,4 +720,24 @@ test("health --remote cancels queued work when a remote service fails", async ()
   });
   await expect(main(["health", "--remote"], root, undefined, services)).rejects.toThrow("gh repo list failed");
   expect(branchCalls).toBeLessThan(repos.length);
+
+  // When a nested preload (registryReleases) fails ahead of queued outer tasks, its original error must surface.
+  let registryBranchCalls = 0;
+  const registryFailure = fakeServices({
+    registryReleases: () => {
+      throw new Error("Could not read @a2f0/agent-tool's releases from the registry: offline");
+    },
+    strictFreshness: async () => {
+      await Bun.sleep(20);
+      return [];
+    },
+    branchPrune: (_root, directory) => {
+      registryBranchCalls++;
+      return { repo: `a2f0/${path.basename(directory)}`, defaultBranch: "main", deleteBranchOnMerge: true, prune: [], keep: [] };
+    },
+  });
+  await expect(main(["health", "--remote"], root, undefined, registryFailure.services)).rejects.toThrow(
+    "Could not read @a2f0/agent-tool's releases from the registry: offline",
+  );
+  expect(registryBranchCalls).toBeLessThan(repos.length);
 });

@@ -389,7 +389,7 @@ async function preloadAudit(
         try {
           releases.set(AGENT_TOOL, { ok: true, value: await services.registryReleases(AGENT_TOOL) });
         } catch (error) {
-          limiter.cancel();
+          limiter.cancel(error);
           throw error;
         }
       }),
@@ -630,7 +630,7 @@ const COMMANDS = new Map<string, Handler>([
           try {
             return await task();
           } catch (error) {
-            limiter.cancel();
+            limiter.cancel(error);
             throw error;
           }
         });
@@ -646,7 +646,7 @@ const COMMANDS = new Map<string, Handler>([
           : Promise.resolve(undefined),
         remote ? Promise.all(targets.map(target => limiter.run(() => remoteBranches(services, root, target)))) : Promise.resolve(undefined),
       ]).catch(error => {
-        limiter.cancel();
+        limiter.cancel(error);
         throw error;
       });
       const health = assessHealth({
