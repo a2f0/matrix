@@ -239,6 +239,13 @@ describe("matrix-health.sh", () => {
         const contended = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
         expect(contended.status).toBe(1);
         expect(contended.stdout).toContain("timed out after 0s waiting for workspace lock held by 'holder-job'");
+
+        // Even an old lock (e.g. after machine sleep) is NOT reclaimed while its holder PID & start time match.
+        const fourHoursAgo = Math.floor(Date.now() / 1000) - 4 * 3600;
+        utimesSync(path.join(lockDir, lockName), fourHoursAgo, fourHoursAgo);
+        const stillHeld = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+        expect(stillHeld.status).toBe(1);
+        expect(stillHeld.stdout).toContain("held by 'holder-job'");
       } finally {
         holder.kill("SIGKILL");
         await new Promise(resolve => holder.once("close", resolve));
@@ -250,6 +257,16 @@ describe("matrix-health.sh", () => {
       expect(recovered.stdout).toBe("HEALTH REPORT\n");
       expect(readdirSync(lockDir)).toEqual([]);
 
+      // PID reuse (same live PID, mismatched recorded lstart) is also reclaimed automatically.
+      const reusedLock = path.join(lockDir, lockName);
+      mkdirSync(reusedLock, { recursive: true });
+      writeFileSync(path.join(reusedLock, "pid"), `${process.pid}\n`);
+      writeFileSync(path.join(reusedLock, "lstart"), "Mon Jan  1 00:00:00 2001\n");
+      const fromReused = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: lockDir, MATRIX_CRON_LOCK_WAIT: "0" });
+      expect(fromReused.status).toBe(0);
+      expect(fromReused.stdout).toBe("HEALTH REPORT\n");
+      expect(readdirSync(lockDir)).toEqual([]);
+
       // Aged pidless lock (simulating kill before writing pid or ENOSPC) is also reclaimed.
       const orphanLock = path.join(lockDir, lockName);
       mkdirSync(orphanLock, { recursive: true });
@@ -259,6 +276,13 @@ describe("matrix-health.sh", () => {
       expect(fromPidless.status).toBe(0);
       expect(fromPidless.stdout).toBe("HEALTH REPORT\n");
       expect(readdirSync(lockDir)).toEqual([]);
+
+      // Unwritable lock root fails fast instead of waiting.
+      const blockerFile = path.join(temporary, "not-a-dir");
+      writeFileSync(blockerFile, "file\n");
+      const unwritable = run(root, "matrix-health.sh", { MATRIX_CRON_LOCK_DIR: blockerFile, MATRIX_CRON_LOCK_WAIT: "60" });
+      expect(unwritable.status).toBe(1);
+      expect(unwritable.stdout).toContain("not writable");
     },
     SPAWNS,
   );

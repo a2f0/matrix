@@ -36,12 +36,12 @@ cron_dir_older_than_minutes() {
   [ -d "$dir" ] && find "$dir" -maxdepth 0 -mmin "+$minutes" 2>/dev/null | grep -q .
 }
 
+cron_pid_lstart() {
+  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
 cron_lock_is_stale() {
   local lock_dir="$1"
-  # Reclaim any lock older than 3 hours even if an unrelated process reused the PID after a crash or reboot.
-  if cron_dir_older_than_minutes "$lock_dir" 180; then
-    return 0
-  fi
   local holder_pid=""
   [ -r "$lock_dir/pid" ] && holder_pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
   case "$holder_pid" in
@@ -52,10 +52,18 @@ cron_lock_is_stale() {
       return $?
       ;;
     *)
-      if ps -p "$holder_pid" >/dev/null 2>&1; then
-        return 1
+      local current_lstart
+      current_lstart="$(cron_pid_lstart "$holder_pid")"
+      if [ -z "$current_lstart" ]; then
+        return 0
       fi
-      return 0
+      local recorded_lstart=""
+      [ -r "$lock_dir/lstart" ] && recorded_lstart="$(cat "$lock_dir/lstart" 2>/dev/null || true)"
+      if [ -n "$recorded_lstart" ] && [ "$recorded_lstart" != "$current_lstart" ]; then
+        # The original holder exited and another process reused its PID.
+        return 0
+      fi
+      return 1
       ;;
   esac
 }
@@ -80,6 +88,16 @@ cron_try_reclaim_stale_lock() {
   return "$reclaimed"
 }
 
+cron_emit_lock_error() {
+  local msg="$1"
+  local error_log="$2"
+  if [ -n "$error_log" ]; then
+    echo "ERROR: $msg" >>"$error_log"
+  else
+    echo "$msg"
+  fi
+}
+
 # Acquire a workspace-scoped atomic lockdir so shell cron jobs sharing a
 # workspace serialize cleanly. Agent jobs do not take this lock and continue
 # to rely on their clean-main preflight checks. Default wait is 3600s,
@@ -92,7 +110,10 @@ cron_acquire_lock() {
   local wait_limit="${MATRIX_CRON_LOCK_WAIT:-3600}"
   local poll="${MATRIX_CRON_LOCK_POLL:-2}"
 
-  mkdir -p "$lock_root"
+  if ! mkdir -p "$lock_root" 2>/dev/null || [ ! -w "$lock_root" ]; then
+    cron_emit_lock_error "$job_name: lock directory $lock_root is not writable" "$error_log"
+    return 1
+  fi
   chmod 700 "$lock_root" 2>/dev/null || true
 
   local hash slug
@@ -105,11 +126,26 @@ cron_acquire_lock() {
   local pid_grace=0
   while true; do
     if mkdir "$CRON_LOCK_DIR" 2>/dev/null; then
-      printf '%s\n' "$$" >"$CRON_LOCK_DIR/pid"
-      printf '%s\n' "$job_name" >"$CRON_LOCK_DIR/job"
-      date -u +%Y-%m-%dT%H:%M:%SZ >"$CRON_LOCK_DIR/started_at"
+      local my_lstart
+      my_lstart="$(cron_pid_lstart "$$")"
+      if ! {
+        printf '%s\n' "$$" >"$CRON_LOCK_DIR/pid" &&
+          printf '%s\n' "$job_name" >"$CRON_LOCK_DIR/job" &&
+          printf '%s\n' "$my_lstart" >"$CRON_LOCK_DIR/lstart" &&
+          date -u +%Y-%m-%dT%H:%M:%SZ >"$CRON_LOCK_DIR/started_at"
+      } 2>/dev/null; then
+        rm -rf -- "$CRON_LOCK_DIR" 2>/dev/null || true
+        cron_emit_lock_error "$job_name: failed writing lock metadata at $CRON_LOCK_DIR" "$error_log"
+        return 1
+      fi
       CRON_LOCK_OWNED=1
       return 0
+    fi
+
+    if [ ! -d "$CRON_LOCK_DIR" ]; then
+      # mkdir failed yet no lock directory exists (e.g. ENOSPC or permissions); fail fast instead of spinning.
+      cron_emit_lock_error "$job_name: could not create lock directory $CRON_LOCK_DIR" "$error_log"
+      return 1
     fi
 
     local holder_pid="" holder_job="unknown"
@@ -129,12 +165,7 @@ cron_acquire_lock() {
     fi
 
     if [ "$waited" -ge "$wait_limit" ]; then
-      local msg="$job_name: timed out after ${wait_limit}s waiting for workspace lock held by '$holder_job' (pid ${holder_pid:-unknown}) at $CRON_LOCK_DIR"
-      if [ -n "$error_log" ]; then
-        echo "ERROR: $msg" >>"$error_log"
-      else
-        echo "$msg"
-      fi
+      cron_emit_lock_error "$job_name: timed out after ${wait_limit}s waiting for workspace lock held by '$holder_job' (pid ${holder_pid:-unknown}) at $CRON_LOCK_DIR" "$error_log"
       return 1
     fi
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import { runGh, runGhAsync } from "./gh";
 import { SPAWNS, tempDir } from "./testFixtures";
 
-function withStubGh<T>(script: string, fn: (counterFile: string) => T): T {
+function setupStubGh(script: string): { counter: string; restore: () => void } {
   const dir = tempDir("matrix-gh");
   const bin = path.join(dir, "bin");
   const counter = path.join(dir, "count");
@@ -14,27 +14,29 @@ function withStubGh<T>(script: string, fn: (counterFile: string) => T): T {
   chmodSync(path.join(bin, "gh"), 0o755);
   const saved = process.env.PATH;
   process.env.PATH = `${bin}:${saved}`;
+  return {
+    counter,
+    restore: () => {
+      process.env.PATH = saved;
+    },
+  };
+}
+
+function withStubGh<T>(script: string, fn: (counterFile: string) => T): T {
+  const { counter, restore } = setupStubGh(script);
   try {
     return fn(counter);
   } finally {
-    process.env.PATH = saved;
+    restore();
   }
 }
 
 async function withStubGhAsync<T>(script: string, fn: (counterFile: string) => Promise<T>): Promise<T> {
-  const dir = tempDir("matrix-gh-async");
-  const bin = path.join(dir, "bin");
-  const counter = path.join(dir, "count");
-  mkdirSync(bin);
-  writeFileSync(counter, "0");
-  writeFileSync(path.join(bin, "gh"), `#!/bin/sh\ncount=$(( $(cat "${counter}") + 1 ))\necho "$count" > "${counter}"\n${script}\n`);
-  chmodSync(path.join(bin, "gh"), 0o755);
-  const saved = process.env.PATH;
-  process.env.PATH = `${bin}:${saved}`;
+  const { counter, restore } = setupStubGh(script);
   try {
     return await fn(counter);
   } finally {
-    process.env.PATH = saved;
+    restore();
   }
 }
 
