@@ -611,4 +611,78 @@ describe("tearleads-metrics-nightly.sh", () => {
     },
     SPAWNS,
   );
+
+  /** Distinct bash binaries installed on this host (macOS bash 3.2 and Homebrew bash 5 when present). */
+  function availableBashes(): string[] {
+    const candidates = ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"];
+    const seen = new Set<string>();
+    const found: string[] = [];
+    for (const shell of candidates) {
+      if (!existsSync(shell)) continue;
+      const real = realpathSync(shell);
+      if (seen.has(real)) continue;
+      seen.add(real);
+      found.push(shell);
+    }
+    return found;
+  }
+
+  function runWithBash(shell: string, scriptRoot: string, env: Record<string, string> = {}): Run {
+    const result = spawnSync(shell, [path.join(scriptRoot, "scripts", "cron", "tearleads-metrics-nightly.sh")], {
+      cwd: temporary,
+      env: { HOME: home, PATH: `${tools}:/usr/bin:/bin`, TMPDIR: path.join(temporary, "tmp"), STUB_LOG: stubLog, GIT_CONFIG_NOSYSTEM: "1", ...env },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 25_000,
+    });
+    return { status: result.status, stdout: result.stdout };
+  }
+
+  test(
+    "writes UTC timestamps and elapsed seconds on every step header and failure summary under bash 3.2 and bash 5",
+    () => {
+      const shells = availableBashes();
+      expect(shells.length).toBeGreaterThan(0);
+      clones();
+      const feedEnv = feeds();
+      for (const shell of shells) {
+        const logDir = path.join(home, ".hermes", "logs", "tearleads-metrics-nightly");
+        rmSync(logDir, { recursive: true, force: true });
+
+        const ok = runWithBash(shell, root, feedEnv);
+        expect(ok.status, `${shell} ok`).toBe(0);
+        const okLog = readFileSync(logs("tearleads-metrics-nightly")[0] ?? "", "utf8");
+        for (const step of [
+          "preflight",
+          "reviews sync",
+          "reviews report",
+          "ci report",
+          "delivery report",
+          "nightly hardware probes",
+          "deploy production metrics",
+          "live verification",
+        ]) {
+          expect(okLog, `${shell} start header for ${step}`).toMatch(
+            new RegExp(`^=== ${step} \\(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z, \\+\\d+s\\) ===$`, "m"),
+          );
+          expect(okLog, `${shell} finish marker for ${step}`).toMatch(
+            new RegExp(`^--- ${step} finished \\(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z, \\+\\d+s, step \\d+s\\) ---$`, "m"),
+          );
+        }
+
+        // Failure writes the active step's start header before failing and includes UTC + elapsed + step seconds in stdout.
+        rmSync(logDir, { recursive: true, force: true });
+        const failed = runWithBash(shell, root, { ...feedEnv, STUB_FAIL: "ci:report=7" });
+        expect(failed.status, `${shell} failed`).toBe(7);
+        expect(failed.stdout, `${shell} failure summary`).toMatch(
+          /Tearleads nightly metrics FAILED during: ci report \(exit 7\) at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z \(elapsed \d+s, step \d+s\)/,
+        );
+        const failLog = readFileSync(logs("tearleads-metrics-nightly")[0] ?? "", "utf8");
+        expect(failLog, `${shell} active step header recorded before failure`).toMatch(/^=== ci report \(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, \+\d+s\) ===$/m);
+        expect(failLog).not.toContain("--- ci report finished");
+        expect(failLog).not.toContain("FAILED during");
+      }
+    },
+    SPAWNS,
+  );
 });

@@ -42,7 +42,30 @@ log="$log_dir/$(date +%Y-%m-%dT%H%M%S).txt"
 chmod 600 "$log"
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/tearleads-metrics-nightly-XXXXXX")"
+SECONDS=0
 current_step="startup"
+step_start_seconds=0
+
+utc_now() {
+  date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+begin_step() {
+  current_step="$1"
+  step_start_seconds=$SECONDS
+  printf -- '=== %s (%s, +%ss) ===\n' "$current_step" "$(utc_now)" "$SECONDS" >>"$log"
+}
+
+finish_step() {
+  local step_elapsed=$((SECONDS - step_start_seconds))
+  printf -- '--- %s finished (%s, +%ss, step %ss) ---\n' "$current_step" "$(utc_now)" "$SECONDS" "$step_elapsed" >>"$log"
+}
+
+append_log_file() {
+  if [ -s "$1" ]; then
+    awk '1' "$1" >>"$log"
+  fi
+}
 
 # Report from the EXIT trap rather than an ERR trap: bash 3.2 (macOS
 # /bin/bash) does not run the parent's ERR trap when a subshell such as
@@ -52,7 +75,10 @@ current_step="startup"
 on_exit() {
   local rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "Tearleads nightly metrics FAILED during: $current_step (exit $rc)"
+    local now_utc step_elapsed
+    now_utc="$(utc_now)"
+    step_elapsed=$((SECONDS - step_start_seconds))
+    echo "Tearleads nightly metrics FAILED during: $current_step (exit $rc) at $now_utc (elapsed ${SECONDS}s, step ${step_elapsed}s)"
     echo "Last log lines:"
     tail -n 20 "$log" || true
     echo "Full report: $log"
@@ -102,7 +128,7 @@ sync_clean_main() {
   rm -f -- "$pending"
 }
 
-current_step="preflight"
+begin_step "preflight"
 cron_acquire_lock "$matrix_workspace" "tearleads-metrics-nightly" "$log"
 sync_clean_main "$matrix_workspace" "matrix-hermes"
 sync_clean_main "$tearleads_repo" "tearleads-hermes"
@@ -124,30 +150,27 @@ if [ -r "$writer_env" ]; then
 else
   echo "WARN: $writer_env not readable; running ci:report and tearleads:probes without --mirror-r2" >>"$log"
 fi
+finish_step
 
-current_step="reviews sync"
+begin_step "reviews sync"
 sync_json="$tmp_dir/sync.json"
 (
   cd "$matrix_workspace"
   PATH="$matrix_bun:$BASE_PATH" bun run --silent agent-tool reviews sync --json
 ) >"$sync_json" 2>>"$log"
-{
-  echo "=== reviews sync ==="
-  cat "$sync_json"
-} >>"$log"
+append_log_file "$sync_json"
+finish_step
 
-current_step="reviews report"
+begin_step "reviews report"
 reviews_json="$tmp_dir/reviews.json"
 (
   cd "$matrix_workspace"
   PATH="$matrix_bun:$BASE_PATH" bun run --silent reviews:report --r2-env-file "$reader_env"
 ) >"$reviews_json" 2>>"$log"
-{
-  echo "=== reviews report ==="
-  cat "$reviews_json"
-} >>"$log"
+append_log_file "$reviews_json"
+finish_step
 
-current_step="ci report"
+begin_step "ci report"
 ci_json="$tmp_dir/ci.json"
 (
   cd "$matrix_workspace"
@@ -155,23 +178,19 @@ ci_json="$tmp_dir/ci.json"
     --repo-dir "$tearleads_repo" \
     "${r2_mirror_args[@]+"${r2_mirror_args[@]}"}"
 ) >"$ci_json" 2>>"$log"
-{
-  echo "=== ci report ==="
-  cat "$ci_json"
-} >>"$log"
+append_log_file "$ci_json"
+finish_step
 
-current_step="delivery report"
+begin_step "delivery report"
 delivery_json="$tmp_dir/delivery.json"
 (
   cd "$matrix_workspace"
   PATH="$matrix_bun:$BASE_PATH" bun run --silent delivery:report
 ) >"$delivery_json" 2>>"$log"
-{
-  echo "=== delivery report ==="
-  cat "$delivery_json"
-} >>"$log"
+append_log_file "$delivery_json"
+finish_step
 
-current_step="nightly hardware probes"
+begin_step "nightly hardware probes"
 probes_json="$tmp_dir/probes.json"
 probes_ok=0
 probes_summary="failed (soft-failed; deployed without nightly-probes)"
@@ -183,10 +202,7 @@ if (
     "${r2_mirror_args[@]+"${r2_mirror_args[@]}"}"
 ) >"$probes_json" 2>>"$log"; then
   probes_ok=1
-  {
-    echo "=== nightly hardware probes ==="
-    cat "$probes_json"
-  } >>"$log"
+  append_log_file "$probes_json"
   probes_summary="$(jq -r '"\(.latestStatus // "unknown") (\(.runCount // 0) runs, latest \(.latestDate // "none") @ \((.latestRevision // "")[0:9]), skipped=\(.skipped), r2=\(.mirroredR2))"' "$probes_json" 2>/dev/null || echo "succeeded")"
 else
   probes_rc=$?
@@ -194,19 +210,20 @@ else
   deploy_extra+=(--without-nightly-probes)
   probes_summary="failed (exit $probes_rc; soft-failed with --without-nightly-probes)"
 fi
+finish_step
 
-current_step="deploy production metrics"
+begin_step "deploy production metrics"
 deploy_out="$tmp_dir/deploy.txt"
-echo "=== deploy production metrics ===" >>"$log"
 (
   cd "$tearleads_repo"
   PATH="$tearleads_bun:$BASE_PATH" ./scripts/deploy/deployProductionMetrics.sh \
     --skip-terraform \
     "${deploy_extra[@]+"${deploy_extra[@]}"}"
 ) 2>&1 | tee "$deploy_out" >>"$log"
+finish_step
 
-current_step="live verification"
-echo "=== seo probe ===" >>"$log"
+begin_step "live verification"
+printf '=== seo probe (%s, +%ss) ===\n' "$(utc_now)" "$SECONDS" >>"$log"
 (
   cd "$tearleads_repo"
   PATH="$tearleads_bun:$BASE_PATH" bun run --silent agent-tool seo probe --page metrics.tearleads.com /
@@ -334,6 +351,7 @@ if [ "$live_ok" -ne 1 ]; then
   echo "ERROR: live verification of https://metrics.tearleads.com/ failed after $live_attempts attempts" >>"$log"
   false
 fi
+finish_step
 
 dataset_count="$(jq -r '.datasets | length' "$tmp_dir/data-index.json")"
 sync_summary="$(jq -r 'if .status == "synced" then "uploaded \(.uploaded // 0), alreadyRemote \(.alreadyRemote // 0), alreadySynced \(.alreadySynced // 0), totalLocal \(.totalLocal // 0)" else "\(.status) (uploaded \(.uploaded // 0), failed \(.failed // 0), stopReason \(.stopReason // "none"))" end' "$sync_json")"

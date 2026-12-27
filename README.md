@@ -155,8 +155,10 @@ and keeps each workflow's merged runs in a private store (`--cache-dir`, default
 the workflow set (partial subsets require `--out` and cannot `--mirror-r2`),
 while other repositories discover `.github/workflows/*.{yml,yaml}` automatically.
 Its first run reads GitHub's whole 90-day
-window, about an hour of API reads for `ci.yml`; later runs read from a week
-before the newest stored run, or from the start of an earlier export that
+window, about an hour of API reads for `ci.yml`; later runs read from two days
+before the newest stored run (skipping per-run jobs reads for finished runs
+already in the store and checkpointing incoming runs to disk so an interrupted
+export keeps its progress), or from the start of an earlier export that
 stopped before its oldest run (its limit or GitHub's listing cap), until one
 covers it. `--import` merges saved exports instead of exporting
 from GitHub (the public check still asks GitHub), `--turbo-cache` also reads every job log for Turbo cache counts (one
