@@ -280,7 +280,7 @@ function killChildGroup(pid: number | undefined, signal: NodeJS.Signals): void {
  * repository, forwarding each incoming run to `request.onRun` so the caller can
  * checkpoint progress incrementally to disk.
  */
-function runAgentToolExport(request: ExportRequest, repo: string, onInterrupt: () => void): Promise<TimingsExport> {
+function runAgentToolExport(request: ExportRequest, repo: string, registerChild: (kill: (signal: NodeJS.Signals) => void) => void): Promise<TimingsExport> {
   const args = buildExportArgs(request);
   const source = `agent-tool export of ${request.workflow}`;
   return new Promise((resolve, reject) => {
@@ -289,35 +289,14 @@ function runAgentToolExport(request: ExportRequest, repo: string, onInterrupt: (
       detached: true,
       stdio: ["ignore", "pipe", "inherit"],
     });
-    const collector = createJsonlCollector(repo, request.workflow, source, request.onRun, () => killChildGroup(child.pid, "SIGTERM"));
+    const kill = (signal: NodeJS.Signals) => killChildGroup(child.pid, signal);
+    registerChild(kill);
+    const collector = createJsonlCollector(repo, request.workflow, source, request.onRun, () => kill("SIGTERM"));
     let settled = false;
-
-    const handleSignal = (signal: NodeJS.Signals) => {
-      detachSignals();
-      try {
-        onInterrupt();
-      } catch {
-        // Best-effort checkpoint before terminating on signal.
-      }
-      killChildGroup(child.pid, signal);
-      process.kill(process.pid, signal);
-    };
-    const onSigTerm = () => handleSignal("SIGTERM");
-    const onSigInt = () => handleSignal("SIGINT");
-    const onSigHup = () => handleSignal("SIGHUP");
-    const detachSignals = () => {
-      process.off("SIGTERM", onSigTerm);
-      process.off("SIGINT", onSigInt);
-      process.off("SIGHUP", onSigHup);
-    };
-    process.on("SIGTERM", onSigTerm);
-    process.on("SIGINT", onSigInt);
-    process.on("SIGHUP", onSigHup);
 
     const finish = (error: Error | null, value?: TimingsExport) => {
       if (settled) return;
       settled = true;
-      detachSignals();
       if (error) reject(error);
       else resolve(value!);
     };
@@ -363,6 +342,30 @@ function writeKnownTempFile(store: RunStore, gate: string | null, forceRefresh: 
   return { dir, file };
 }
 
+function withSignalCleanup(onSignal: (signal: NodeJS.Signals) => void): () => void {
+  const handle = (signal: NodeJS.Signals) => {
+    detach();
+    try {
+      onSignal(signal);
+    } catch {
+      // Best-effort checkpoint and cleanup before terminating on signal.
+    }
+    process.kill(process.pid, signal);
+  };
+  const onSigTerm = () => handle("SIGTERM");
+  const onSigInt = () => handle("SIGINT");
+  const onSigHup = () => handle("SIGHUP");
+  const detach = () => {
+    process.off("SIGTERM", onSigTerm);
+    process.off("SIGINT", onSigInt);
+    process.off("SIGHUP", onSigHup);
+  };
+  process.on("SIGTERM", onSigTerm);
+  process.on("SIGINT", onSigInt);
+  process.on("SIGHUP", onSigHup);
+  return detach;
+}
+
 async function fetchExport(
   config: CiWorkflowConfig,
   repo: string,
@@ -377,6 +380,12 @@ async function fetchExport(
   const cleanupKnown = () => {
     if (known) rmSync(known.dir, { recursive: true, force: true });
   };
+  let killChild: ((signal: NodeJS.Signals) => void) | null = null;
+  const detachSignals = withSignalCleanup(signal => {
+    onInterrupt();
+    cleanupKnown();
+    killChild?.(signal);
+  });
   const request: ExportRequest = {
     workflow: config.workflow,
     gate: config.gate,
@@ -391,11 +400,11 @@ async function fetchExport(
       const text = await options.runExport(request);
       return parseTimingsExport(text, repo, `agent-tool export of ${config.workflow}`);
     }
-    return await runAgentToolExport(request, repo, () => {
-      onInterrupt();
-      cleanupKnown();
+    return await runAgentToolExport(request, repo, kill => {
+      killChild = kill;
     });
   } finally {
+    detachSignals();
     cleanupKnown();
   }
 }
@@ -488,7 +497,13 @@ async function updateStore(
   const pendingSince = pendingAfter(basePending, fetched.since, fetched.complete);
   const store: RunStore = { ...stored, pendingSince, runs: writer.finalize(fetched.runs) };
   writeFileAtomic(file, serializeRunStore(store), 0o600);
-  if (!fetched.complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
+  if (!fetched.complete) {
+    process.stderr.write(
+      options.since !== undefined
+        ? `${config.workflow}: the --since ${since} refresh stopped before its oldest run; rerun with --since ${pendingSince} to finish refreshing already-stored runs.\n`
+        : `${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`,
+    );
+  }
   return {
     store,
     receipt: {

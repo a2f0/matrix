@@ -108,7 +108,8 @@ function parseGateField(value: Record<string, unknown>, context: string): string
 function parseRun(value: unknown, inheritedGate?: string | null): StoredRun {
   if (!isRecord(value)) throw new Error("a run that is not an object");
   requireRunIdentity(value);
-  const gate = parseGateField(value, `run ${value.id}`) ?? inheritedGate;
+  const ownGate = parseGateField(value, `run ${value.id}`);
+  const gate = ownGate === undefined ? inheritedGate : ownGate;
   return {
     id: value.id as number,
     attempt: value.attempt as number,
@@ -215,6 +216,7 @@ export function parseTimingsExport(text: string, expectedRepo: string, source: s
 }
 
 const runKey = (run: StoredRun): string => `${run.id}:${run.attempt}`;
+const presenceDiff = (a: boolean, b: boolean): number => Number(a) - Number(b);
 
 /**
  * Whether `previous` is a newer copy of the same attempt than `run`: GitHub
@@ -223,8 +225,6 @@ const runKey = (run: StoredRun): string => `${run.id}:${run.attempt}`;
  * beats a legacy ungated copy; otherwise the incoming copy wins so gate updates
  * replace stale timings.
  */
-const presenceDiff = (a: boolean, b: boolean): number => Number(a) - Number(b);
-
 function isNewer(previous: StoredRun, run: StoredRun): boolean {
   if (previous.updatedAt && run.updatedAt) {
     const diff = Date.parse(previous.updatedAt) - Date.parse(run.updatedAt);

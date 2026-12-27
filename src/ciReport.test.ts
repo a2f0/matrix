@@ -371,6 +371,19 @@ test("backfills the retention window, then merges incrementally so runs GitHub n
       { id: 1, attempt: 1, conclusion: "success" },
     ],
   });
+  // Ungated workflows preserve explicit `gate: null` across disk reload so their stored runs are also passed via --known.
+  expect(JSON.parse(knownSnapshots["core.yml"]!)).toEqual({
+    repo: REPO,
+    workflow: "core.yml",
+    gate: null,
+    runs: [{ id: 50598912412, attempt: 1, conclusion: "success" }],
+  });
+  expect(JSON.parse(knownSnapshots["kani-and-fuzz.yml"]!)).toEqual({
+    repo: REPO,
+    workflow: "kani-and-fuzz.yml",
+    gate: null,
+    runs: [{ id: 3, attempt: 1, conclusion: "success" }],
+  });
   expect(knownSnapshots["protocol-models.yml"]).toBeNull();
   expect(receipt.workflows[0]).toEqual({ workflow: "ci.yml", since: "2026-12-18", fetchedRuns: 2, skippedRuns: 2, complete: true, storedRuns: 4 });
 
@@ -893,6 +906,76 @@ if (args[0] === "repo") {
     const saved = readRunStore(storePath, REPO, "ci.yml");
     expect(saved.runs.map(item => item.id)).toEqual([...freshIds, 100]);
     expect(saved.runs.every(item => item.gate === "CI gate")).toBe(true);
+    expect(saved.pendingSince).toBe(expectedPending);
+    expect(readdirSync(childTmp).filter(name => name.startsWith("ci-report-known-"))).toEqual([]);
+  },
+  SPAWNS,
+);
+
+test(
+  "flushes fewer than 25 buffered runs and cleans temp known dir on SIGTERM",
+  async () => {
+    const dir = tempDir("ci-sigterm-unflushed-");
+    const cacheDir = path.join(dir, "cache");
+    const childTmp = path.join(dir, "tmp");
+    const readyFile = path.join(dir, "buffered-ready");
+    mkdirSync(path.join(cacheDir, REPO), { recursive: true });
+    mkdirSync(childTmp);
+
+    const todayMs = Date.now();
+    const seedTime = `${new Date(todayMs - 86_400_000).toISOString().slice(0, 10)}T10:00:00Z`;
+    const freshTime = `${new Date(todayMs).toISOString().slice(0, 10)}T10:00:00Z`;
+    const expectedPending = new Date(Date.parse(seedTime) - LOOKBACK_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const seedRun = stored(exportOf("ci.yml", [ciRun(100, seedTime)], { gate: "CI gate" }))[0]!;
+    writeFileSync(
+      path.join(cacheDir, REPO, "ci.yml.json"),
+      JSON.stringify({ schemaVersion: 1, repo: REPO, workflow: "ci.yml", pendingSince: null, runs: [seedRun] }),
+    );
+
+    const driver = path.join(dir, "driver.ts");
+    const reportModule = path.resolve(import.meta.dir, "..", "scripts", "reports", "ci", "report.ts");
+    writeFileSync(
+      driver,
+      `import { writeFileSync } from "node:fs";
+import { generateCiReport } from ${JSON.stringify(reportModule)};
+setInterval(() => {}, 60_000);
+await generateCiReport({
+  outPath: ${JSON.stringify(path.join(dir, "out.json"))},
+  cacheDir: ${JSON.stringify(cacheDir)},
+  repoDir: ${JSON.stringify(dir)},
+  workflows: [{ workflow: "ci.yml", gate: "CI gate", streakJobs: [] }],
+  isPublic: () => true,
+  runExport: async request => {
+    request.onRun?.({
+      id: 901, attempt: 1, event: "pull_request", conclusion: "success",
+      createdAt: ${JSON.stringify(freshTime)}, updatedAt: ${JSON.stringify(freshTime)}, gate: "CI gate",
+      wallMs: 60000, startLagMs: 1000, lastToFinish: "Lint", turbo: null, jobs: [],
+    });
+    writeFileSync(${JSON.stringify(readyFile)}, "ready\\n");
+    await new Promise(() => {});
+    return "";
+  },
+});
+`,
+    );
+    const child = spawn(process.execPath, [driver], { env: { ...process.env, TMPDIR: childTmp }, stdio: ["ignore", "pipe", "pipe"] });
+    const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+      child.once("close", (code, signal) => resolve({ code, signal }));
+    });
+    try {
+      const deadline = Date.now() + 15_000;
+      while (!existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(20);
+      expect(existsSync(readyFile)).toBe(true);
+      // Confirm periodic flush has NOT written run 901 yet; only SIGTERM's onInterrupt flush will save it.
+      expect(readRunStore(path.join(cacheDir, REPO, "ci.yml.json"), REPO, "ci.yml").runs.map(item => item.id)).toEqual([100]);
+      expect(readdirSync(childTmp).filter(name => name.startsWith("ci-report-known-"))).toHaveLength(1);
+      child.kill("SIGTERM");
+      expect((await closed).signal).toBe("SIGTERM");
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    const saved = readRunStore(path.join(cacheDir, REPO, "ci.yml.json"), REPO, "ci.yml");
+    expect(saved.runs.map(item => item.id)).toEqual([901, 100]);
     expect(saved.pendingSince).toBe(expectedPending);
     expect(readdirSync(childTmp).filter(name => name.startsWith("ci-report-known-"))).toEqual([]);
   },
