@@ -29,6 +29,8 @@ export interface StoredRun {
   readonly createdAt: string;
   /** When GitHub last changed the run, so the newer of two copies of one attempt wins a merge. */
   readonly updatedAt: string | null;
+  /** The `--gate` job name these timings were measured against (`undefined` for legacy stored runs). */
+  readonly gate?: string | null;
   readonly wallMs: number | null;
   readonly startLagMs: number | null;
   readonly lastToFinish: string | null;
@@ -40,8 +42,6 @@ export interface RunStore {
   readonly schemaVersion: 1;
   readonly repo: string;
   readonly workflow: string;
-  /** The `--gate` job name these stored timings were measured against (`undefined` for legacy stores written before gate tracking). */
-  readonly gate?: string | null;
   /**
    * The first day of an export that stopped before its oldest run (its limit,
    * or GitHub's listing cap), so the next run reads from there again instead
@@ -55,7 +55,6 @@ export interface RunStore {
 export interface TimingsExport {
   readonly repo: string;
   readonly workflow: string;
-  readonly gate?: string | null;
   /** The first UTC day the export read, or null when it read the latest runs instead. */
   readonly since: string | null;
   readonly complete: boolean;
@@ -100,9 +99,16 @@ function requireRunIdentity(value: Record<string, unknown>): void {
   if (typeof value.createdAt !== "string" || Number.isNaN(Date.parse(value.createdAt))) throw new Error(`run ${value.id} has no createdAt`);
 }
 
-function parseRun(value: unknown): StoredRun {
+function parseGateField(value: Record<string, unknown>, context: string): string | null | undefined {
+  if (!("gate" in value) || value.gate === undefined) return undefined;
+  if (value.gate !== null && typeof value.gate !== "string") throw new Error(`${context} has an invalid gate`);
+  return value.gate;
+}
+
+function parseRun(value: unknown, inheritedGate?: string | null): StoredRun {
   if (!isRecord(value)) throw new Error("a run that is not an object");
   requireRunIdentity(value);
+  const gate = parseGateField(value, `run ${value.id}`) ?? inheritedGate;
   return {
     id: value.id as number,
     attempt: value.attempt as number,
@@ -110,6 +116,7 @@ function parseRun(value: unknown): StoredRun {
     conclusion: nullableString(value.conclusion),
     createdAt: value.createdAt as string,
     updatedAt: typeof value.updatedAt === "string" && !Number.isNaN(Date.parse(value.updatedAt)) ? value.updatedAt : null,
+    ...(gate !== undefined ? { gate } : {}),
     wallMs: nullableCount(value.wallMs),
     startLagMs: nullableCount(value.startLagMs),
     lastToFinish: nullableString(value.lastToFinish),
@@ -120,11 +127,11 @@ function parseRun(value: unknown): StoredRun {
 
 const dayOrNull = (value: unknown): string | null => (typeof value === "string" && DAY.test(value) ? value : null);
 
-function exportHeader(value: unknown, expectedRepo: string, source: string): Omit<TimingsExport, "runs"> & { runs: unknown[] } {
+function exportHeader(value: unknown, expectedRepo: string, source: string): Omit<TimingsExport, "runs"> & { gate?: string | null; runs: unknown[] } {
   if (!isRecord(value) || value.schemaVersion !== 1) throw new Error(`${source} is not an agent-tool ci timings export (schemaVersion 1).`);
   if (value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
   if (typeof value.workflow !== "string" || !Array.isArray(value.runs)) throw new Error(`${source} has no workflow or runs.`);
-  const gate = "gate" in value && (value.gate === null || typeof value.gate === "string") ? value.gate : undefined;
+  const gate = parseGateField(value, source);
   return {
     repo: expectedRepo,
     workflow: value.workflow,
@@ -141,8 +148,9 @@ function parseJsonlRun(value: Record<string, unknown>, expectedRepo: string, exp
   if (value.workflow !== undefined && value.workflow !== expectedWorkflow) {
     throw new Error(`${source} describes workflow ${String(value.workflow)}, not ${expectedWorkflow}.`);
   }
+  const gate = parseGateField(value, source);
   try {
-    return { type: "run", run: parseRun(value.run) };
+    return { type: "run", run: parseRun(value.run, gate) };
   } catch (error) {
     throw new Error(`${source} has ${error instanceof Error ? error.message : String(error)}.`);
   }
@@ -170,17 +178,16 @@ export function parseTimingsJsonlLine(line: string, expectedRepo: string, expect
 }
 
 /**
- * Serialize finished runs from `store` into a compact `--known` file for
- * `agent-tool ci timings --json`, keeping only identity, conclusion, and
- * non-null Turbo counts (omitting `turbo` when null so `--turbo-cache` still
- * populates runs that have not had their logs read yet). Returns null when the
- * store has no recorded gate or its gate differs from `gate`, so changed or
- * legacy timings are refreshed instead of skipped.
+ * Serialize finished runs from `store` that were measured against `gate` into a
+ * compact `--known` file for `agent-tool ci timings --json`, keeping only
+ * identity, conclusion, and non-null Turbo counts (omitting `turbo` when null
+ * so `--turbo-cache` still populates runs that have not had their logs read
+ * yet). Legacy runs without a recorded `gate` and runs timed against another
+ * gate are excluded so they get refreshed.
  */
 export function serializeKnownRuns(store: RunStore, gate: string | null): string | null {
-  if (store.gate !== gate) return null;
   const known = store.runs
-    .filter(run => run.conclusion !== null && run.conclusion !== "")
+    .filter(run => run.conclusion !== null && run.conclusion !== "" && run.gate === gate)
     .map(run => ({
       id: run.id,
       attempt: run.attempt,
@@ -199,9 +206,9 @@ export function parseTimingsExport(text: string, expectedRepo: string, source: s
   } catch {
     throw new Error(`${source} is not JSON.`);
   }
-  const header = exportHeader(value, expectedRepo, source);
+  const { gate, runs, ...header } = exportHeader(value, expectedRepo, source);
   try {
-    return { ...header, runs: header.runs.map(parseRun) };
+    return { ...header, runs: runs.map(item => parseRun(item, gate)) };
   } catch (error) {
     throw new Error(`${source} has ${error instanceof Error ? error.message : String(error)}.`);
   }
@@ -212,16 +219,22 @@ const runKey = (run: StoredRun): string => `${run.id}:${run.attempt}`;
 /**
  * Whether `previous` is a newer copy of the same attempt than `run`: GitHub
  * changed it later, or, without both times, it has a conclusion `run` lacks.
- * A copy from another machine's mirror or an older saved export can be either.
+ * When both represent the same finished state, a copy carrying gate provenance
+ * beats a legacy ungated copy; otherwise the incoming copy wins so gate updates
+ * replace stale timings.
  */
+const presenceDiff = (a: boolean, b: boolean): number => Number(a) - Number(b);
+
 function isNewer(previous: StoredRun, run: StoredRun): boolean {
   if (previous.updatedAt && run.updatedAt) {
     const diff = Date.parse(previous.updatedAt) - Date.parse(run.updatedAt);
     if (diff !== 0) return diff > 0;
   }
-  if (previous.conclusion !== null && run.conclusion === null) return true;
-  if (previous.conclusion === null && run.conclusion !== null) return false;
-  return previous.updatedAt !== null && run.updatedAt === null;
+  const byConclusion = presenceDiff(previous.conclusion !== null, run.conclusion !== null);
+  if (byConclusion !== 0) return byConclusion > 0;
+  const byUpdated = presenceDiff(previous.updatedAt !== null, run.updatedAt !== null);
+  if (byUpdated !== 0) return byUpdated > 0;
+  return previous.gate !== undefined && run.gate === undefined;
 }
 
 function mergeOne(previous: StoredRun | undefined, run: StoredRun): StoredRun {
@@ -277,17 +290,12 @@ export function parseRunStore(text: string, repo: string, workflow: string, sour
   if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.runs)) throw new Error(`${source} is not a ci:report run store.`);
   if (value.repo !== repo || value.workflow !== workflow)
     throw new Error(`${source} holds ${String(value.repo)} ${String(value.workflow)}, not ${repo} ${workflow}.`);
-  if ("gate" in value && value.gate !== undefined && value.gate !== null && typeof value.gate !== "string") {
-    throw new Error(`${source} has an invalid gate field.`);
-  }
-  const gate = "gate" in value && value.gate !== undefined ? (value.gate as string | null) : undefined;
   return {
     schemaVersion: 1,
     repo,
     workflow,
-    ...(gate !== undefined ? { gate } : {}),
     pendingSince: dayOrNull(value.pendingSince),
-    runs: value.runs.map(parseRun),
+    runs: value.runs.map(item => parseRun(item)),
   };
 }
 
