@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { runGh } from "../../../src/gh";
@@ -17,9 +17,12 @@ import {
   nextSince,
   parseRunStore,
   parseTimingsExport,
+  parseTimingsJsonlLine,
   pendingAfter,
   type RunStore,
   readRunStore,
+  type StoredRun,
+  serializeKnownRuns,
   serializeRunStore,
   type TimingsExport,
 } from "./store";
@@ -29,9 +32,11 @@ const DEFAULT_CI_REPO = "a2f0/tearleads";
 const WORKFLOW_FILE = /^[A-Za-z0-9_.-]{1,100}\.ya?ml$/;
 /** GitHub keeps Actions runs for 90 days; the first run reads all of them. */
 const RETENTION_DAYS = 90;
-/** Later runs read again from a week before the newest stored run, for re-runs and runs that were in progress. */
-const LOOKBACK_DAYS = 7;
+/** Later runs read again from two days before the newest stored run, for re-runs and runs that were in progress. */
+export const LOOKBACK_DAYS = 2;
 const RECENT_DAYS = 28;
+const CHECKPOINT_EVERY_RUNS = 25;
+const CHECKPOINT_EVERY_MS = 15_000;
 
 /**
  * The default Tearleads workflows the report covers. `core.yml` and
@@ -53,7 +58,8 @@ Merge \`agent-tool ci timings --json\` exports of a public repository's workflow
 attempt, so history outlives GitHub's ${RETENTION_DAYS}-day retention, and write the
 closed-schema aggregate summary ci-timings.json outside Git. The first run
 reads the whole retention window (about an hour of GitHub reads); later runs
-read from a week before the newest stored run.
+read from two days before the newest stored run, skipping per-run jobs reads
+for finished runs already in the store and checkpointing progress to disk.
 
 Options:
   --repo <owner/name>   Target GitHub repository (default: ${DEFAULT_CI_REPO})
@@ -77,6 +83,8 @@ export interface ExportRequest {
   readonly since: string;
   readonly turboCache: boolean;
   readonly repoDir: string;
+  readonly knownFile: string | null;
+  readonly onRun?: (run: StoredRun) => void;
 }
 
 export interface CiReportOptions {
@@ -90,7 +98,7 @@ export interface CiReportOptions {
   readonly turboCache?: boolean;
   readonly remote?: { readonly store: RemoteStore; readonly prefix: string } | null;
   readonly now?: Date;
-  readonly runExport?: (request: ExportRequest) => string;
+  readonly runExport?: (request: ExportRequest) => string | Promise<string>;
   readonly isPublic?: (repo: string) => boolean;
 }
 
@@ -98,6 +106,7 @@ interface CiWorkflowReceipt {
   readonly workflow: string;
   readonly since: string | null;
   readonly fetchedRuns: number;
+  readonly skippedRuns: number;
   readonly complete: boolean;
   readonly storedRuns: number;
 }
@@ -172,20 +181,142 @@ function assertSafeWorkflowSubset(
   }
 }
 
-/** Run the pinned agent-tool's export in a clone of the repository, since it reads GitHub through that clone's `gh` context. */
-function runAgentToolExport(request: ExportRequest): string {
-  const args = ["ci", "timings", "--json", "--workflow", request.workflow, "--since", request.since];
+type StreamSummary = { since: string | null; complete: boolean; skipped: number };
+
+function buildExportArgs(request: ExportRequest): string[] {
+  const args = ["ci", "timings", "--json", "--jsonl", "--workflow", request.workflow, "--since", request.since];
   if (request.gate) args.push("--gate", request.gate);
   if (request.turboCache) args.push("--turbo-cache");
-  const result = spawnSync(path.join(ROOT, "node_modules", ".bin", "agent-tool"), args, {
-    cwd: request.repoDir,
-    encoding: "utf8",
-    maxBuffer: 1 << 30,
-    stdio: ["ignore", "pipe", "inherit"],
+  if (request.knownFile) args.push("--known", request.knownFile);
+  return args;
+}
+
+function exportCloseError(
+  workflow: string,
+  parseError: Error | null,
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  summary: StreamSummary | null,
+): Error | null {
+  if (parseError) return parseError;
+  if (signal) return new Error(`agent-tool ci timings --workflow ${workflow} killed by ${signal}.`);
+  if (code !== 0) return new Error(`agent-tool ci timings --workflow ${workflow} exited ${code}.`);
+  if (!summary) return new Error(`agent-tool ci timings --workflow ${workflow} exited without a summary record.`);
+  return null;
+}
+
+interface JsonlStreamCollector {
+  readonly runs: StoredRun[];
+  readonly getSummary: () => StreamSummary | null;
+  readonly getParseError: () => Error | null;
+  readonly pushChunk: (chunk: string) => void;
+  readonly flush: () => void;
+}
+
+function createJsonlCollector(
+  repo: string,
+  workflow: string,
+  source: string,
+  onRun: ((run: StoredRun) => void) | undefined,
+  onError: () => void,
+): JsonlStreamCollector {
+  const runs: StoredRun[] = [];
+  let summary: StreamSummary | null = null;
+  let parseError: Error | null = null;
+  let buffer = "";
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line || parseError) return;
+    try {
+      const record = parseTimingsJsonlLine(line, repo, workflow, source);
+      if (record.type === "run") {
+        runs.push(record.run);
+        onRun?.(record.run);
+      } else {
+        summary = { since: record.since, complete: record.complete, skipped: record.skipped };
+      }
+    } catch (error) {
+      parseError = error instanceof Error ? error : new Error(String(error));
+      onError();
+    }
+  };
+
+  return {
+    runs,
+    getSummary: () => summary,
+    getParseError: () => parseError,
+    pushChunk(chunk: string) {
+      buffer += chunk;
+      let newline = buffer.indexOf("\n");
+      while (newline !== -1) {
+        processLine(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf("\n");
+      }
+    },
+    flush() {
+      if (buffer.trim()) processLine(buffer);
+      buffer = "";
+    },
+  };
+}
+
+/**
+ * Run the pinned agent-tool's streaming `--jsonl` export in a clone of the
+ * repository, forwarding each incoming run to `request.onRun` so the caller can
+ * checkpoint progress incrementally to disk.
+ */
+function runAgentToolExport(request: ExportRequest, repo: string, onInterrupt: () => void): Promise<TimingsExport> {
+  const args = buildExportArgs(request);
+  const source = `agent-tool export of ${request.workflow}`;
+  return new Promise((resolve, reject) => {
+    const child = spawn(path.join(ROOT, "node_modules", ".bin", "agent-tool"), args, {
+      cwd: request.repoDir,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const collector = createJsonlCollector(repo, request.workflow, source, request.onRun, () => child.kill("SIGTERM"));
+    let settled = false;
+
+    const handleSignal = (signal: NodeJS.Signals) => {
+      detachSignals();
+      try {
+        onInterrupt();
+      } catch {
+        // Best-effort checkpoint before terminating on signal.
+      }
+      child.kill(signal);
+      process.kill(process.pid, signal);
+    };
+    const onSigTerm = () => handleSignal("SIGTERM");
+    const onSigInt = () => handleSignal("SIGINT");
+    const detachSignals = () => {
+      process.off("SIGTERM", onSigTerm);
+      process.off("SIGINT", onSigInt);
+    };
+    process.on("SIGTERM", onSigTerm);
+    process.on("SIGINT", onSigInt);
+
+    const finish = (error: Error | null, value?: TimingsExport) => {
+      if (settled) return;
+      settled = true;
+      detachSignals();
+      if (error) reject(error);
+      else resolve(value!);
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => collector.pushChunk(chunk));
+    child.on("error", error => finish(new Error(`Could not run agent-tool: ${error.message}`)));
+    child.on("close", (code, signal) => {
+      collector.flush();
+      const summary = collector.getSummary();
+      const error = exportCloseError(request.workflow, collector.getParseError(), code, signal, summary);
+      if (error) finish(error);
+      else
+        finish(null, { repo, workflow: request.workflow, since: summary!.since, complete: summary!.complete, skipped: summary!.skipped, runs: collector.runs });
+    });
   });
-  if (result.error) throw new Error(`Could not run agent-tool: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`agent-tool ci timings --workflow ${request.workflow} exited ${result.status}.`);
-  return result.stdout;
 }
 
 function repositoryIsPublic(repo: string): boolean {
@@ -205,17 +336,49 @@ async function withRemote(store: RunStore, repo: string, options: CiReportOption
   return { ...store, pendingSince: earlierDay(remote.pendingSince, store.pendingSince), runs: mergeRuns(remote.runs, store.runs) };
 }
 
-function fetchExports(
+function writeKnownTempFile(store: RunStore, gate: string | null): { dir: string; file: string } | null {
+  const payload = serializeKnownRuns(store, gate);
+  if (payload === null) return null;
+  const dir = mkdtempSync(path.join(tmpdir(), "ci-report-known-"));
+  const file = path.join(dir, "known.json");
+  writeFileSync(file, payload, { mode: 0o600 });
+  return { dir, file };
+}
+
+async function fetchExport(
   config: CiWorkflowConfig,
   repo: string,
   store: RunStore,
   options: CiReportOptions,
-  now: Date,
-): { since: string; exports: TimingsExport[] } {
-  const since = options.since ?? nextSince(store, now, RETENTION_DAYS, LOOKBACK_DAYS);
-  const runExport = options.runExport ?? runAgentToolExport;
-  const text = runExport({ workflow: config.workflow, gate: config.gate, since, turboCache: options.turboCache ?? false, repoDir: options.repoDir });
-  return { since, exports: [parseTimingsExport(text, repo, `agent-tool export of ${config.workflow}`)] };
+  since: string,
+  onRun: (run: StoredRun) => void,
+  onInterrupt: () => void,
+): Promise<TimingsExport> {
+  const known = writeKnownTempFile(store, config.gate);
+  const cleanupKnown = () => {
+    if (known) rmSync(known.dir, { recursive: true, force: true });
+  };
+  const request: ExportRequest = {
+    workflow: config.workflow,
+    gate: config.gate,
+    since,
+    turboCache: options.turboCache ?? false,
+    repoDir: options.repoDir,
+    knownFile: known?.file ?? null,
+    onRun,
+  };
+  try {
+    if (options.runExport) {
+      const text = await options.runExport(request);
+      return parseTimingsExport(text, repo, `agent-tool export of ${config.workflow}`);
+    }
+    return await runAgentToolExport(request, repo, () => {
+      onInterrupt();
+      cleanupKnown();
+    });
+  } finally {
+    cleanupKnown();
+  }
 }
 
 async function updateStore(
@@ -225,21 +388,69 @@ async function updateStore(
   options: CiReportOptions,
   now: Date,
 ): Promise<{ store: RunStore; receipt: CiWorkflowReceipt }> {
-  const local = readRunStore(storeFile(options.cacheDir, repo, config.workflow), repo, config.workflow);
+  const file = storeFile(options.cacheDir, repo, config.workflow);
+  const local = readRunStore(file, repo, config.workflow);
   const stored = await withRemote(local, repo, options);
-  const fetched = imports
-    ? { since: null, exports: imports.filter(item => item.workflow === config.workflow) }
-    : fetchExports(config, repo, stored, options, now);
-  const incoming = fetched.exports.flatMap(item => item.runs);
-  const pendingSince = fetched.exports.reduce(
-    (pending, item) => pendingAfter(pending, item.since, item.complete),
-    livePending(stored.pendingSince, now, RETENTION_DAYS),
-  );
-  const store: RunStore = { ...stored, pendingSince, runs: mergeRuns(stored.runs, incoming) };
-  writeFileAtomic(storeFile(options.cacheDir, repo, config.workflow), serializeRunStore(store), 0o600);
-  const complete = fetched.exports.every(item => item.complete);
-  if (!complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
-  return { store, receipt: { workflow: config.workflow, since: fetched.since, fetchedRuns: incoming.length, complete, storedRuns: store.runs.length } };
+  const basePending = livePending(stored.pendingSince, now, RETENTION_DAYS);
+
+  if (imports) {
+    const matched = imports.filter(item => item.workflow === config.workflow);
+    const incoming = matched.flatMap(item => item.runs);
+    const pendingSince = matched.reduce((pending, item) => pendingAfter(pending, item.since, item.complete), basePending);
+    const store: RunStore = { ...stored, pendingSince, runs: mergeRuns(stored.runs, incoming) };
+    writeFileAtomic(file, serializeRunStore(store), 0o600);
+    const complete = matched.every(item => item.complete);
+    if (!complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
+    return {
+      store,
+      receipt: { workflow: config.workflow, since: null, fetchedRuns: incoming.length, skippedRuns: 0, complete, storedRuns: store.runs.length },
+    };
+  }
+
+  const since = options.since ?? nextSince(stored, now, RETENTION_DAYS, LOOKBACK_DAYS);
+  const inProgressPending = earlierDay(basePending, since);
+  let mergedRuns = stored.runs;
+  const pendingIncoming: StoredRun[] = [];
+  let lastFlushMs = Date.now();
+  const flushCheckpoint = (): void => {
+    if (pendingIncoming.length === 0) return;
+    mergedRuns = mergeRuns(mergedRuns, pendingIncoming);
+    pendingIncoming.length = 0;
+    writeFileAtomic(file, serializeRunStore({ ...stored, pendingSince: inProgressPending, runs: mergedRuns }), 0o600);
+    lastFlushMs = Date.now();
+  };
+  const onRun = (run: StoredRun): void => {
+    pendingIncoming.push(run);
+    if (pendingIncoming.length >= CHECKPOINT_EVERY_RUNS || Date.now() - lastFlushMs >= CHECKPOINT_EVERY_MS) flushCheckpoint();
+  };
+
+  let fetched: TimingsExport;
+  try {
+    fetched = await fetchExport(config, repo, stored, options, since, onRun, flushCheckpoint);
+  } catch (error) {
+    flushCheckpoint();
+    throw error;
+  }
+
+  if (pendingIncoming.length > 0) {
+    mergedRuns = mergeRuns(mergedRuns, pendingIncoming);
+    pendingIncoming.length = 0;
+  }
+  const pendingSince = pendingAfter(basePending, fetched.since, fetched.complete);
+  const store: RunStore = { ...stored, pendingSince, runs: mergeRuns(mergedRuns, fetched.runs) };
+  writeFileAtomic(file, serializeRunStore(store), 0o600);
+  if (!fetched.complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
+  return {
+    store,
+    receipt: {
+      workflow: config.workflow,
+      since,
+      fetchedRuns: fetched.runs.length,
+      skippedRuns: fetched.skipped,
+      complete: fetched.complete,
+      storedRuns: store.runs.length,
+    },
+  };
 }
 
 function checkImports(imports: readonly TimingsExport[], workflows: readonly CiWorkflowConfig[]): void {

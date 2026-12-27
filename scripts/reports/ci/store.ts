@@ -43,7 +43,7 @@ export interface RunStore {
   /**
    * The first day of an export that stopped before its oldest run (its limit,
    * or GitHub's listing cap), so the next run reads from there again instead
-   * of only the last week; null once an export covered its whole window.
+   * of only the last two days; null once an export covered its whole window.
    */
   readonly pendingSince: string | null;
   readonly runs: readonly StoredRun[];
@@ -56,8 +56,14 @@ export interface TimingsExport {
   /** The first UTC day the export read, or null when it read the latest runs instead. */
   readonly since: string | null;
   readonly complete: boolean;
+  readonly skipped: number;
   readonly runs: readonly StoredRun[];
 }
+
+/** One parsed line of `agent-tool ci timings --json --jsonl` output. */
+export type TimingsJsonlRecord =
+  | { readonly type: "run"; readonly run: StoredRun }
+  | { readonly type: "summary"; readonly since: string | null; readonly complete: boolean; readonly skipped: number };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -115,7 +121,66 @@ function exportHeader(value: unknown, expectedRepo: string, source: string): Omi
   if (!isRecord(value) || value.schemaVersion !== 1) throw new Error(`${source} is not an agent-tool ci timings export (schemaVersion 1).`);
   if (value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
   if (typeof value.workflow !== "string" || !Array.isArray(value.runs)) throw new Error(`${source} has no workflow or runs.`);
-  return { repo: expectedRepo, workflow: value.workflow, since: dayOrNull(value.since), complete: value.complete === true, runs: value.runs };
+  return {
+    repo: expectedRepo,
+    workflow: value.workflow,
+    since: dayOrNull(value.since),
+    complete: value.complete === true,
+    skipped: nullableCount(value.skipped) ?? 0,
+    runs: value.runs,
+  };
+}
+
+function parseJsonlRun(value: Record<string, unknown>, expectedRepo: string, expectedWorkflow: string, source: string): TimingsJsonlRecord {
+  if (value.repo !== undefined && value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
+  if (value.workflow !== undefined && value.workflow !== expectedWorkflow) {
+    throw new Error(`${source} describes workflow ${String(value.workflow)}, not ${expectedWorkflow}.`);
+  }
+  try {
+    return { type: "run", run: parseRun(value.run) };
+  } catch (error) {
+    throw new Error(`${source} has ${error instanceof Error ? error.message : String(error)}.`);
+  }
+}
+
+function parseJsonlSummary(value: Record<string, unknown>, expectedRepo: string, expectedWorkflow: string, source: string): TimingsJsonlRecord {
+  if (value.schemaVersion !== 1) throw new Error(`${source} is not an agent-tool ci timings export (schemaVersion 1).`);
+  if (value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
+  if (value.workflow !== expectedWorkflow) throw new Error(`${source} describes workflow ${String(value.workflow)}, not ${expectedWorkflow}.`);
+  return { type: "summary", since: dayOrNull(value.since), complete: value.complete === true, skipped: nullableCount(value.skipped) ?? 0 };
+}
+
+/** Parse one line from `agent-tool ci timings --json --jsonl`, refusing mismatched repositories or workflows. */
+export function parseTimingsJsonlLine(line: string, expectedRepo: string, expectedWorkflow: string, source: string): TimingsJsonlRecord {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    throw new Error(`${source} contains non-JSON output.`);
+  }
+  if (!isRecord(value)) throw new Error(`${source} contains a non-object JSONL record.`);
+  if (value.type === "run") return parseJsonlRun(value, expectedRepo, expectedWorkflow, source);
+  if (value.type === "summary") return parseJsonlSummary(value, expectedRepo, expectedWorkflow, source);
+  throw new Error(`${source} contains an unexpected JSONL record type '${String(value.type)}'.`);
+}
+
+/**
+ * Serialize finished runs from `store` into a compact `--known` file for
+ * `agent-tool ci timings --json`, keeping only identity, conclusion, and
+ * non-null Turbo counts (omitting `turbo` when null so `--turbo-cache` still
+ * populates runs that have not had their logs read yet).
+ */
+export function serializeKnownRuns(store: RunStore, gate: string | null): string | null {
+  const known = store.runs
+    .filter(run => run.conclusion !== null && run.conclusion !== "")
+    .map(run => ({
+      id: run.id,
+      attempt: run.attempt,
+      conclusion: run.conclusion,
+      ...(run.turbo ? { turbo: run.turbo } : {}),
+    }));
+  if (known.length === 0) return null;
+  return `${JSON.stringify({ repo: store.repo, workflow: store.workflow, gate, runs: known })}\n`;
 }
 
 /** Read an `agent-tool ci timings --json` export, refusing any other schema or repository. */
@@ -232,8 +297,8 @@ export function livePending(pending: string | null, now: Date, retentionDays: nu
 
 /**
  * The first UTC day the next export must read: the retention window on a
- * first run, otherwise a week before the newest stored run, so re-runs of
- * recent runs and runs that were still in progress are read again. An
+ * first run, otherwise `lookbackDays` before the newest stored run, so re-runs
+ * of recent runs and runs that were still in progress are read again. An
  * earlier export that stopped short (`pendingSince`) is read again from its
  * own start, as far back as GitHub still keeps runs.
  */

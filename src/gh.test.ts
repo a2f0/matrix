@@ -70,6 +70,11 @@ describe("runGh and runGhAsync", () => {
         expect(runGh(["variable", "list", "--repo", "a2f0/demo"], undefined, { sleep: () => {} }).trim()).toBe("VAR_A");
         expect(readFileSync(counter, "utf8").trim()).toBe("2");
       });
+
+      withStubGh('if [ "$count" -lt 2 ]; then echo "unexpected end of JSON input" >&2; exit 1; fi\necho \'{"data":{}}\'', counter => {
+        expect(runGh(["api", "graphql", "-f", "query=query { viewer { login } }"], undefined, { sleep: () => {} }).trim()).toBe('{"data":{}}');
+        expect(readFileSync(counter, "utf8").trim()).toBe("2");
+      });
     },
     SPAWNS,
   );

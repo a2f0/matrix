@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bucketStats, jobStreak, laneShares } from "../scripts/reports/ci/aggregate";
 import {
@@ -7,14 +7,25 @@ import {
   defaultCiTimingsPath,
   type ExportRequest,
   generateCiReport,
+  LOOKBACK_DAYS,
   parseWorkflowFlags,
   type RemoteStore,
   run as runCli,
 } from "../scripts/reports/ci/report";
 import { assertCiTimingsSummary } from "../scripts/reports/ci/schema";
-import { latestAttempts, mergeRuns, nextSince, parseTimingsExport, pendingAfter, type StoredRun } from "../scripts/reports/ci/store";
+import {
+  latestAttempts,
+  mergeRuns,
+  nextSince,
+  parseTimingsExport,
+  parseTimingsJsonlLine,
+  pendingAfter,
+  readRunStore,
+  type StoredRun,
+  serializeKnownRuns,
+} from "../scripts/reports/ci/store";
 import { assertMatches, int, obj, str } from "../scripts/reports/shared/closedSchema";
-import { tempDir } from "./testFixtures";
+import { gitInit, SPAWNS, tempDir } from "./testFixtures";
 
 const REPO = "a2f0/tearleads";
 const NOW = new Date("2026-12-21T17:00:00Z");
@@ -158,18 +169,19 @@ test("keeps the newer copy of one attempt whichever side it comes from", () => {
   expect(mergeRuns(untimedDone, finished)[0]!.updatedAt).toBe("2026-12-20T10:40:00Z");
 });
 
-test("reads the retention window first, then a week before the newest stored run, or an earlier window an export left pending", () => {
-  expect(nextSince({ runs: [], pendingSince: null }, NOW, 90, 7)).toBe("2026-09-22");
+test("reads the retention window first, then LOOKBACK_DAYS (2 days) before the newest stored run, or an earlier window an export left pending", () => {
+  expect(LOOKBACK_DAYS).toBe(2);
+  expect(nextSince({ runs: [], pendingSince: null }, NOW, 90, LOOKBACK_DAYS)).toBe("2026-09-22");
   const runs = stored(exportOf("ci.yml", [ciRun(1, "2026-12-20T23:00:00Z"), ciRun(2, "2026-11-01T00:00:00Z")]));
-  expect(nextSince({ runs, pendingSince: null }, NOW, 90, 7)).toBe("2026-12-13");
-  expect(nextSince({ runs, pendingSince: "2026-10-01" }, NOW, 90, 7)).toBe("2026-10-01");
-  expect(nextSince({ runs, pendingSince: "2026-01-01" }, NOW, 90, 7)).toBe("2026-09-22");
+  expect(nextSince({ runs, pendingSince: null }, NOW, 90, LOOKBACK_DAYS)).toBe("2026-12-18");
+  expect(nextSince({ runs, pendingSince: "2026-10-01" }, NOW, 90, LOOKBACK_DAYS)).toBe("2026-10-01");
+  expect(nextSince({ runs, pendingSince: "2026-01-01" }, NOW, 90, LOOKBACK_DAYS)).toBe("2026-09-22");
   const old = stored(exportOf("ci.yml", [ciRun(1, "2026-01-01T00:00:00Z")]));
-  expect(nextSince({ runs: old, pendingSince: null }, NOW, 90, 7)).toBe("2026-09-22");
+  expect(nextSince({ runs: old, pendingSince: null }, NOW, 90, LOOKBACK_DAYS)).toBe("2026-09-22");
   expect(pendingAfter(null, "2026-09-22", false)).toBe("2026-09-22");
-  expect(pendingAfter("2026-09-22", "2026-12-13", false)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", "2026-12-18", false)).toBe("2026-09-22");
   expect(pendingAfter("2026-09-22", "2026-09-22", true)).toBeNull();
-  expect(pendingAfter("2026-09-22", "2026-12-13", true)).toBe("2026-09-22");
+  expect(pendingAfter("2026-09-22", "2026-12-18", true)).toBe("2026-09-22");
   expect(pendingAfter("2026-09-22", null, true)).toBe("2026-09-22");
 });
 
@@ -194,7 +206,7 @@ test("an incomplete backfill is read again from its start until an export covers
   expect(requests[0]!.since).toBe("2026-09-23");
   requests.length = 0;
   await generateCiReport({ ...base, now: new Date("2026-12-22T19:00:00Z") });
-  expect(requests[0]!.since).toBe("2026-12-13");
+  expect(requests[0]!.since).toBe("2026-12-18");
 });
 
 test("computes wall-clock and start-lag percentiles over successful first attempts, rerun and flaky rates, and Turbo hit rates", () => {
@@ -335,13 +347,30 @@ test("backfills the retention window, then merges incrementally so runs GitHub n
   expect(statSync(storeFile).mode & 0o777).toBe(0o600);
 
   requests.length = 0;
+  const knownSnapshots: Record<string, string | null> = {};
   const receipt = await generateCiReport({
     ...base,
     now: new Date("2026-12-22T17:00:00Z"),
-    runExport: fakeExports({ "ci.yml": [ciRun(2, "2026-12-20T10:00:00Z", { attempt: 2, conclusion: "success" }), ciRun(4, "2026-12-22T10:00:00Z")] }, requests),
+    runExport: request => {
+      requests.push(request);
+      knownSnapshots[request.workflow] = request.knownFile ? readFileSync(request.knownFile, "utf8") : null;
+      const runs =
+        request.workflow === "ci.yml" ? [ciRun(2, "2026-12-20T10:00:00Z", { attempt: 2, conclusion: "success" }), ciRun(4, "2026-12-22T10:00:00Z")] : [];
+      return exportOf(request.workflow, runs, { skipped: request.workflow === "ci.yml" ? 2 : 0 });
+    },
   });
-  expect(requests[0]).toMatchObject({ workflow: "ci.yml", since: "2026-12-13" });
-  expect(receipt.workflows[0]).toEqual({ workflow: "ci.yml", since: "2026-12-13", fetchedRuns: 2, complete: true, storedRuns: 4 });
+  expect(requests[0]).toMatchObject({ workflow: "ci.yml", since: "2026-12-18" });
+  expect(JSON.parse(knownSnapshots["ci.yml"]!)).toEqual({
+    repo: REPO,
+    workflow: "ci.yml",
+    gate: "CI gate",
+    runs: [
+      { id: 2, attempt: 1, conclusion: "success" },
+      { id: 1, attempt: 1, conclusion: "success" },
+    ],
+  });
+  expect(knownSnapshots["protocol-models.yml"]).toBeNull();
+  expect(receipt.workflows[0]).toEqual({ workflow: "ci.yml", since: "2026-12-18", fetchedRuns: 2, skippedRuns: 2, complete: true, storedRuns: 4 });
 
   const summary = JSON.parse(readFileSync(outPath, "utf8"));
   assertCiTimingsSummary(summary);
@@ -393,7 +422,7 @@ test("imports saved exports offline, mirrors stores and summary to a remote, and
     runExport: request => exportOf(request.workflow, []),
     now: NOW,
   });
-  expect(seeded.workflows[1]).toMatchObject({ workflow: "core.yml", since: "2026-12-13", fetchedRuns: 0, storedRuns: 1 });
+  expect(seeded.workflows[1]).toMatchObject({ workflow: "core.yml", since: "2026-12-18", fetchedRuns: 0, skippedRuns: 0, storedRuns: 1 });
 
   const unknown = path.join(dir, "other.json");
   writeFileSync(unknown, exportOf("deploy.yml", []));
@@ -558,5 +587,215 @@ test("defaults to the shared artifacts folder and rejects bad arguments", async 
       return exportOf(request.workflow, [ciRun(1, "2026-12-14T10:00:00Z")], { repo: "a2f0/balebase" });
     },
   });
-  expect(otherRequests).toEqual([{ workflow: "ci.yml", gate: null, since: "2026-09-22", turboCache: false, repoDir: otherDir }]);
+  expect(otherRequests).toMatchObject([{ workflow: "ci.yml", gate: null, since: "2026-09-22", turboCache: false, repoDir: otherDir, knownFile: null }]);
 });
+
+test("checkpoints streamed runs with pendingSince when an export fails mid-stream and parses JSONL records", async () => {
+  const dir = tempDir("ci-checkpoint-");
+  const cacheDir = path.join(dir, "cache");
+  const outPath = path.join(dir, "out.json");
+  const initialRuns = stored(exportOf("ci.yml", [ciRun(1, "2026-12-20T10:00:00Z", { turbo: { hit: 2, miss: 1, bypass: 0 } })]));
+  const knownPayload = serializeKnownRuns(
+    {
+      schemaVersion: 1,
+      repo: REPO,
+      workflow: "ci.yml",
+      pendingSince: null,
+      runs: [...initialRuns, ...stored(exportOf("ci.yml", [ciRun(2, "2026-12-20T11:00:00Z", { conclusion: null })]))],
+    },
+    "CI gate",
+  );
+  expect(JSON.parse(knownPayload!)).toEqual({
+    repo: REPO,
+    workflow: "ci.yml",
+    gate: "CI gate",
+    runs: [{ id: 1, attempt: 1, conclusion: "success", turbo: { hit: 2, miss: 1, bypass: 0 } }],
+  });
+
+  // JSONL line parsing validates repo/workflow and extracts runs and summary metadata.
+  const parsedRun = parseTimingsJsonlLine(
+    JSON.stringify({ type: "run", repo: REPO, workflow: "ci.yml", gate: "CI gate", run: ciRun(9, "2026-12-21T10:00:00Z") }),
+    REPO,
+    "ci.yml",
+    "stream",
+  );
+  expect(parsedRun).toMatchObject({ type: "run", run: { id: 9, attempt: 1, conclusion: "success" } });
+  const parsedSummary = parseTimingsJsonlLine(
+    JSON.stringify({ type: "summary", schemaVersion: 1, repo: REPO, workflow: "ci.yml", since: "2026-12-18", complete: true, skipped: 5 }),
+    REPO,
+    "ci.yml",
+    "stream",
+  );
+  expect(parsedSummary).toEqual({ type: "summary", since: "2026-12-18", complete: true, skipped: 5 });
+  expect(() =>
+    parseTimingsJsonlLine(
+      JSON.stringify({ type: "run", repo: "a2f0/other", workflow: "ci.yml", run: ciRun(9, "2026-12-21T10:00:00Z") }),
+      REPO,
+      "ci.yml",
+      "stream",
+    ),
+  ).toThrow("describes a2f0/other");
+
+  // Mid-stream failure persists received runs and marks pendingSince so the next run covers the full window while skipping saved runs.
+  const streamed = stored(exportOf("ci.yml", [ciRun(10, "2026-12-21T12:00:00Z"), ciRun(11, "2026-12-21T13:00:00Z")]));
+  await expect(
+    generateCiReport({
+      outPath,
+      cacheDir,
+      repoDir: dir,
+      workflows: [{ workflow: "ci.yml", gate: "CI gate", streakJobs: [] }],
+      now: NOW,
+      isPublic: () => true,
+      runExport: request => {
+        request.onRun?.(streamed[0]!);
+        request.onRun?.(streamed[1]!);
+        throw new Error("simulated timeout");
+      },
+    }),
+  ).rejects.toThrow("simulated timeout");
+
+  const checkpointed = readRunStore(path.join(cacheDir, REPO, "ci.yml.json"), REPO, "ci.yml");
+  expect(checkpointed.pendingSince).toBe("2026-09-22");
+  expect(checkpointed.runs.map(item => item.id)).toEqual([11, 10]);
+
+  // A subsequent successful run resumes from pendingSince and passes the checkpointed runs in knownFile.
+  let resumedSince = "";
+  let resumedKnown: { runs: { id: number; attempt: number }[] } | null = null;
+  await generateCiReport({
+    outPath,
+    cacheDir,
+    repoDir: dir,
+    workflows: [{ workflow: "ci.yml", gate: "CI gate", streakJobs: [] }],
+    now: NOW,
+    isPublic: () => true,
+    runExport: request => {
+      resumedSince = request.since;
+      resumedKnown = request.knownFile ? JSON.parse(readFileSync(request.knownFile, "utf8")) : null;
+      return exportOf("ci.yml", [ciRun(12, "2026-12-21T14:00:00Z")], { since: request.since, complete: true, skipped: 2 });
+    },
+  });
+  expect(resumedSince).toBe("2026-09-22");
+  expect(resumedKnown!.runs.map(item => item.id)).toEqual([11, 10]);
+  const finished = readRunStore(path.join(cacheDir, REPO, "ci.yml.json"), REPO, "ci.yml");
+  expect(finished.pendingSince).toBeNull();
+  expect(finished.runs.map(item => item.id)).toEqual([12, 11, 10]);
+});
+
+test(
+  "streams from real agent-tool --jsonl, skips known runs on refresh, and checkpoints progress on mid-stream failure",
+  async () => {
+    const dir = tempDir("ci-e2e-");
+    const repoDir = path.join(dir, "repo");
+    const cacheDir = path.join(dir, "cache");
+    const outPath = path.join(dir, "ci-timings.json");
+    const binDir = path.join(dir, "bin");
+    mkdirSync(repoDir);
+    mkdirSync(binDir);
+    gitInit(repoDir);
+
+    const stateFile = path.join(dir, "gh-state.json");
+    const callsFile = path.join(dir, "gh-calls.log");
+    const saveState = (state: Record<string, unknown>) => writeFileSync(stateFile, JSON.stringify(state));
+    const readJobCalls = (): string[] =>
+      readFileSync(callsFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .flatMap(line => JSON.parse(line) as string[])
+        .filter(arg => /\/attempts\/\d+\/jobs/.test(arg));
+
+    writeFileSync(
+      path.join(binDir, "gh"),
+      `#!${process.execPath}
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const state = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, "utf8"));
+appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + "\\n");
+const target = args.find(arg => arg.startsWith("repos/")) ?? "";
+if (args[0] === "repo") {
+  console.log(JSON.stringify({ nameWithOwner: ${JSON.stringify(REPO)}, isPrivate: false, defaultBranchRef: { name: "main" }, url: "https://github.com/a2f0/tearleads", sshUrl: "git@github.com:a2f0/tearleads.git" }));
+} else if (/\\/actions\\/workflows\\/[^/]+\\/runs\\?/.test(target)) {
+  const page = new URLSearchParams(target.split("?")[1]).get("page");
+  console.log(JSON.stringify(page === "1" ? { total: state.runs.length, runs: state.runs } : { total: state.runs.length, runs: [] }));
+} else if (/\\/actions\\/runs\\/\\d+\\/attempts\\/\\d+\\/jobs/.test(target)) {
+  const key = target.match(/runs\\/(\\d+\\/attempts\\/\\d+)\\/jobs/)[1];
+  if (state.failKey === key) { console.error("gh: HTTP 403 forbidden"); process.exit(1); }
+  for (const job of state.jobs[key] ?? []) console.log(JSON.stringify(job));
+} else {
+  console.error("unexpected gh call: " + args.join(" "));
+  process.exit(1);
+}
+`,
+    );
+    chmodSync(path.join(binDir, "gh"), 0o755);
+
+    const listed = (id: number, createdAt: string) => ({
+      id,
+      status: "completed",
+      event: "pull_request",
+      attempt: 1,
+      conclusion: "success",
+      createdAt,
+      startedAt: createdAt,
+      updatedAt: createdAt,
+    });
+    const gateJobs = (id: number, start: string, end: string) => [
+      { id: id * 10, name: "Lint", conclusion: "success", startedAt: start, completedAt: end, createdAt: start },
+      { id: id * 10 + 1, name: "CI gate", conclusion: "success", startedAt: end, completedAt: end, createdAt: start },
+    ];
+
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${binDir}${path.delimiter}${savedPath}`;
+    try {
+      // First run: fails on older run 101 after newer run 102 already streamed, checkpointing 102 + pendingSince.
+      saveState({
+        runs: [listed(102, "2026-12-21T12:00:00Z"), listed(101, "2026-12-20T12:00:00Z")],
+        jobs: { "102/attempts/1": gateJobs(102, "2026-12-21T12:00:00Z", "2026-12-21T12:05:00Z") },
+        failKey: "101/attempts/1",
+      });
+      await expect(
+        generateCiReport({
+          outPath,
+          cacheDir,
+          repoDir,
+          workflows: [{ workflow: "ci.yml", gate: "CI gate", streakJobs: [] }],
+          now: NOW,
+        }),
+      ).rejects.toThrow("exited 1");
+
+      const midStore = readRunStore(path.join(cacheDir, REPO, "ci.yml.json"), REPO, "ci.yml");
+      expect(midStore.runs.map(item => item.id)).toEqual([102]);
+      expect(midStore.pendingSince).toBe("2026-09-22");
+
+      // Second run: skips 102 via --known, fetches only 101, clears pendingSince, and writes ci-timings.json.
+      writeFileSync(callsFile, "");
+      saveState({
+        runs: [listed(102, "2026-12-21T12:00:00Z"), listed(101, "2026-12-20T12:00:00Z")],
+        jobs: {
+          "101/attempts/1": gateJobs(101, "2026-12-20T12:00:00Z", "2026-12-20T12:04:00Z"),
+          "102/attempts/1": gateJobs(102, "2026-12-21T12:00:00Z", "2026-12-21T12:05:00Z"),
+        },
+      });
+      const receipt = await generateCiReport({
+        outPath,
+        cacheDir,
+        repoDir,
+        workflows: [{ workflow: "ci.yml", gate: "CI gate", streakJobs: [] }],
+        now: NOW,
+      });
+      expect(receipt.workflows[0]).toEqual({
+        workflow: "ci.yml",
+        since: "2026-09-22",
+        fetchedRuns: 1,
+        skippedRuns: 1,
+        complete: true,
+        storedRuns: 2,
+      });
+      expect(readJobCalls()).toEqual([`repos/${REPO}/actions/runs/101/attempts/1/jobs?per_page=100`]);
+      expect(readRunStore(path.join(cacheDir, REPO, "ci.yml.json"), REPO, "ci.yml").pendingSince).toBeNull();
+    } finally {
+      process.env.PATH = savedPath;
+    }
+  },
+  SPAWNS,
+);

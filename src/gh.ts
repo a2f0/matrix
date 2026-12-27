@@ -13,7 +13,7 @@ const MUTATION_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_BASE_MS = 1_000;
 const TRANSIENT_ERROR =
-  /HTTP 5\d\d|HTTP 429|timed? ?out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|TLS handshake|unexpected EOF|connection reset|Bad Gateway|Service Unavailable|Gateway Timeout/i;
+  /HTTP 5\d\d|HTTP 429|timed? ?out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|TLS handshake|unexpected EOF|unexpected end of JSON input|connection reset|Bad Gateway|Service Unavailable|Gateway Timeout/i;
 const API_BODY_FLAGS = new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
 const API_BODY_PREFIXES = ["--field=", "--raw-field=", "--input="];
 
