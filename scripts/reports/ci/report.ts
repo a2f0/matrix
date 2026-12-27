@@ -305,7 +305,7 @@ function runAgentToolExport(request: ExportRequest, repo: string, registerChild:
     child.stdout.on("data", (chunk: string) => collector.pushChunk(chunk));
     child.on("error", error => finish(new Error(`Could not run agent-tool: ${error.message}`)));
     child.on("close", (code, signal) => {
-      collector.flush();
+      if (!signal && code === 0) collector.flush();
       const summary = collector.getSummary();
       const error = exportCloseError(request.workflow, collector.getParseError(), code, signal, summary);
       if (error) finish(error);
@@ -382,8 +382,16 @@ async function fetchExport(
   };
   let killChild: ((signal: NodeJS.Signals) => void) | null = null;
   const detachSignals = withSignalCleanup(signal => {
-    onInterrupt();
-    cleanupKnown();
+    try {
+      onInterrupt();
+    } catch {
+      // Best-effort checkpoint; still clean up the temp known file and stop the detached export group.
+    }
+    try {
+      cleanupKnown();
+    } catch {
+      // Best-effort temp cleanup before stopping the child group.
+    }
     killChild?.(signal);
   });
   const request: ExportRequest = {

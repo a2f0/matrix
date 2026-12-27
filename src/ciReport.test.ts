@@ -627,7 +627,7 @@ test("checkpoints streamed runs with pendingSince when an export fails mid-strea
   });
 
   // Merging a gated run with a legacy ungated copy of equal timestamp keeps gate provenance.
-  expect(mergeRuns([gatedRun], [legacyRun.id === gatedRun.id ? legacyRun : { ...gatedRun, gate: undefined }])[0]!.gate).toBe("CI gate");
+  expect(mergeRuns([gatedRun], [{ ...gatedRun, gate: undefined }])[0]!.gate).toBe("CI gate");
   expect(mergeRuns([oldGateRun], [{ ...oldGateRun, gate: "Merge gate" }])[0]!.gate).toBe("Merge gate");
 
   // JSONL line parsing validates repo/workflow, attaches per-run gate, and extracts summary metadata.
