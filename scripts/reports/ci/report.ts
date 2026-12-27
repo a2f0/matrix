@@ -67,7 +67,7 @@ Options:
   --out <file>          Summary path (default: $MATRIX_ARTIFACTS_DIR/<name>/ci-timings.json or ../matrix-artifacts/<name>/ci-timings.json)
   --repo-dir <dir>      A local clone agent-tool reads GitHub from (default: its matrix checkout for a2f0/*; required outside a2f0/)
   --cache-dir <dir>     Private run store directory (default: $XDG_STATE_HOME/matrix/ci-timings or ~/.local/state/matrix/ci-timings)
-  --since <YYYY-MM-DD>  Read runs created on or after this UTC day instead of the incremental default
+  --since <YYYY-MM-DD>  Read runs created on or after this UTC day instead of the incremental default (also refreshes already-stored runs)
   --import <file>       Merge a saved export instead of exporting from GitHub (repeatable; the public check still asks GitHub)
   --turbo-cache         Also read every job log for Turbo cache counts (one GitHub read per job; slow)
   --mirror-r2           Merge with and upload the run stores and summary to private R2 (needs writer credentials)
@@ -262,6 +262,19 @@ function createJsonlCollector(
   };
 }
 
+function killChildGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // Child already exited.
+    }
+  }
+}
+
 /**
  * Run the pinned agent-tool's streaming `--jsonl` export in a clone of the
  * repository, forwarding each incoming run to `request.onRun` so the caller can
@@ -273,9 +286,10 @@ function runAgentToolExport(request: ExportRequest, repo: string, onInterrupt: (
   return new Promise((resolve, reject) => {
     const child = spawn(path.join(ROOT, "node_modules", ".bin", "agent-tool"), args, {
       cwd: request.repoDir,
+      detached: true,
       stdio: ["ignore", "pipe", "inherit"],
     });
-    const collector = createJsonlCollector(repo, request.workflow, source, request.onRun, () => child.kill("SIGTERM"));
+    const collector = createJsonlCollector(repo, request.workflow, source, request.onRun, () => killChildGroup(child.pid, "SIGTERM"));
     let settled = false;
 
     const handleSignal = (signal: NodeJS.Signals) => {
@@ -285,7 +299,7 @@ function runAgentToolExport(request: ExportRequest, repo: string, onInterrupt: (
       } catch {
         // Best-effort checkpoint before terminating on signal.
       }
-      child.kill(signal);
+      killChildGroup(child.pid, signal);
       process.kill(process.pid, signal);
     };
     const onSigTerm = () => handleSignal("SIGTERM");
@@ -328,15 +342,30 @@ function readImports(files: readonly string[], repo: string): TimingsExport[] {
   return files.map(file => parseTimingsExport(readFileSync(file, "utf8"), repo, file));
 }
 
+function mergedStoreGate(remote: RunStore, local: RunStore): string | null | undefined {
+  if (remote.runs.length === 0) return local.gate;
+  if (local.runs.length === 0) return remote.gate;
+  return remote.gate === local.gate ? local.gate : undefined;
+}
+
 async function withRemote(store: RunStore, repo: string, options: CiReportOptions): Promise<RunStore> {
   if (!options.remote) return store;
   const text = await options.remote.store.read(remoteKey(options.remote.prefix, repo, `${store.workflow}.json`));
   if (text === null) return store;
   const remote = parseRunStore(text, repo, store.workflow, `R2 ${store.workflow}.json`);
-  return { ...store, pendingSince: earlierDay(remote.pendingSince, store.pendingSince), runs: mergeRuns(remote.runs, store.runs) };
+  const gate = mergedStoreGate(remote, store);
+  return {
+    schemaVersion: 1,
+    repo: store.repo,
+    workflow: store.workflow,
+    ...(gate !== undefined ? { gate } : {}),
+    pendingSince: earlierDay(remote.pendingSince, store.pendingSince),
+    runs: mergeRuns(remote.runs, store.runs),
+  };
 }
 
-function writeKnownTempFile(store: RunStore, gate: string | null): { dir: string; file: string } | null {
+function writeKnownTempFile(store: RunStore, gate: string | null, forceRefresh: boolean): { dir: string; file: string } | null {
+  if (forceRefresh) return null;
   const payload = serializeKnownRuns(store, gate);
   if (payload === null) return null;
   const dir = mkdtempSync(path.join(tmpdir(), "ci-report-known-"));
@@ -354,7 +383,8 @@ async function fetchExport(
   onRun: (run: StoredRun) => void,
   onInterrupt: () => void,
 ): Promise<TimingsExport> {
-  const known = writeKnownTempFile(store, config.gate);
+  // Explicit --since bypasses --known so callers can re-fetch and repair stored timings over a window.
+  const known = writeKnownTempFile(store, config.gate, options.since !== undefined);
   const cleanupKnown = () => {
     if (known) rmSync(known.dir, { recursive: true, force: true });
   };
@@ -381,6 +411,94 @@ async function fetchExport(
   }
 }
 
+function importGate(stored: RunStore, matched: readonly TimingsExport[]): string | null | undefined {
+  if (matched.length === 0) return stored.gate;
+  const importedGates = new Set(matched.map(item => item.gate));
+  const single = importedGates.size === 1 ? [...importedGates][0] : undefined;
+  if (stored.runs.length === 0) return single;
+  return stored.gate === single ? stored.gate : undefined;
+}
+
+function updateStoreFromImports(
+  file: string,
+  config: CiWorkflowConfig,
+  stored: RunStore,
+  imports: readonly TimingsExport[],
+  basePending: string | null,
+): { store: RunStore; receipt: CiWorkflowReceipt } {
+  const matched = imports.filter(item => item.workflow === config.workflow);
+  const incoming = matched.flatMap(item => item.runs);
+  const pendingSince = matched.reduce((pending, item) => pendingAfter(pending, item.since, item.complete), basePending);
+  const gate = importGate(stored, matched);
+  const store: RunStore = {
+    schemaVersion: 1,
+    repo: stored.repo,
+    workflow: stored.workflow,
+    ...(gate !== undefined ? { gate } : {}),
+    pendingSince,
+    runs: mergeRuns(stored.runs, incoming),
+  };
+  writeFileAtomic(file, serializeRunStore(store), 0o600);
+  const complete = matched.every(item => item.complete);
+  if (!complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
+  return {
+    store,
+    receipt: { workflow: config.workflow, since: null, fetchedRuns: incoming.length, skippedRuns: 0, complete, storedRuns: store.runs.length },
+  };
+}
+
+interface CheckpointWriter {
+  readonly onRun: (run: StoredRun) => void;
+  readonly flush: () => void;
+  readonly finalize: (incoming: readonly StoredRun[]) => readonly StoredRun[];
+}
+
+function createCheckpointWriter(file: string, stored: RunStore, gate: string | null, pendingSince: string | null): CheckpointWriter {
+  const checkpointGate = stored.runs.length === 0 || stored.gate === gate ? gate : stored.gate;
+  let mergedRuns = stored.runs;
+  const pendingIncoming: StoredRun[] = [];
+  let lastFlushMs = Date.now();
+
+  const flush = (): void => {
+    if (pendingIncoming.length === 0) return;
+    const nextRuns = mergeRuns(mergedRuns, pendingIncoming);
+    const snapshot: RunStore = {
+      schemaVersion: 1,
+      repo: stored.repo,
+      workflow: stored.workflow,
+      ...(checkpointGate !== undefined ? { gate: checkpointGate } : {}),
+      pendingSince,
+      runs: nextRuns,
+    };
+    writeFileAtomic(file, serializeRunStore(snapshot), 0o600);
+    mergedRuns = nextRuns;
+    pendingIncoming.length = 0;
+    lastFlushMs = Date.now();
+  };
+
+  return {
+    flush,
+    onRun(run: StoredRun) {
+      pendingIncoming.push(run);
+      if (pendingIncoming.length >= CHECKPOINT_EVERY_RUNS || Date.now() - lastFlushMs >= CHECKPOINT_EVERY_MS) flush();
+    },
+    finalize(incoming: readonly StoredRun[]) {
+      const drained = pendingIncoming.length > 0 ? mergeRuns(mergedRuns, pendingIncoming) : mergedRuns;
+      pendingIncoming.length = 0;
+      mergedRuns = mergeRuns(drained, incoming);
+      return mergedRuns;
+    },
+  };
+}
+
+function flushSafely(writer: CheckpointWriter): void {
+  try {
+    writer.flush();
+  } catch {
+    // Preserve the original export failure if the best-effort checkpoint write also fails.
+  }
+}
+
 async function updateStore(
   config: CiWorkflowConfig,
   repo: string,
@@ -389,55 +507,29 @@ async function updateStore(
   now: Date,
 ): Promise<{ store: RunStore; receipt: CiWorkflowReceipt }> {
   const file = storeFile(options.cacheDir, repo, config.workflow);
-  const local = readRunStore(file, repo, config.workflow);
-  const stored = await withRemote(local, repo, options);
+  const stored = await withRemote(readRunStore(file, repo, config.workflow), repo, options);
   const basePending = livePending(stored.pendingSince, now, RETENTION_DAYS);
-
-  if (imports) {
-    const matched = imports.filter(item => item.workflow === config.workflow);
-    const incoming = matched.flatMap(item => item.runs);
-    const pendingSince = matched.reduce((pending, item) => pendingAfter(pending, item.since, item.complete), basePending);
-    const store: RunStore = { ...stored, pendingSince, runs: mergeRuns(stored.runs, incoming) };
-    writeFileAtomic(file, serializeRunStore(store), 0o600);
-    const complete = matched.every(item => item.complete);
-    if (!complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
-    return {
-      store,
-      receipt: { workflow: config.workflow, since: null, fetchedRuns: incoming.length, skippedRuns: 0, complete, storedRuns: store.runs.length },
-    };
-  }
+  if (imports) return updateStoreFromImports(file, config, stored, imports, basePending);
 
   const since = options.since ?? nextSince(stored, now, RETENTION_DAYS, LOOKBACK_DAYS);
-  const inProgressPending = earlierDay(basePending, since);
-  let mergedRuns = stored.runs;
-  const pendingIncoming: StoredRun[] = [];
-  let lastFlushMs = Date.now();
-  const flushCheckpoint = (): void => {
-    if (pendingIncoming.length === 0) return;
-    mergedRuns = mergeRuns(mergedRuns, pendingIncoming);
-    pendingIncoming.length = 0;
-    writeFileAtomic(file, serializeRunStore({ ...stored, pendingSince: inProgressPending, runs: mergedRuns }), 0o600);
-    lastFlushMs = Date.now();
-  };
-  const onRun = (run: StoredRun): void => {
-    pendingIncoming.push(run);
-    if (pendingIncoming.length >= CHECKPOINT_EVERY_RUNS || Date.now() - lastFlushMs >= CHECKPOINT_EVERY_MS) flushCheckpoint();
-  };
-
+  const writer = createCheckpointWriter(file, stored, config.gate, earlierDay(basePending, since));
   let fetched: TimingsExport;
   try {
-    fetched = await fetchExport(config, repo, stored, options, since, onRun, flushCheckpoint);
+    fetched = await fetchExport(config, repo, stored, options, since, writer.onRun, writer.flush);
   } catch (error) {
-    flushCheckpoint();
+    flushSafely(writer);
     throw error;
   }
 
-  if (pendingIncoming.length > 0) {
-    mergedRuns = mergeRuns(mergedRuns, pendingIncoming);
-    pendingIncoming.length = 0;
-  }
   const pendingSince = pendingAfter(basePending, fetched.since, fetched.complete);
-  const store: RunStore = { ...stored, pendingSince, runs: mergeRuns(mergedRuns, fetched.runs) };
+  const store: RunStore = {
+    schemaVersion: 1,
+    repo: stored.repo,
+    workflow: stored.workflow,
+    gate: config.gate,
+    pendingSince,
+    runs: writer.finalize(fetched.runs),
+  };
   writeFileAtomic(file, serializeRunStore(store), 0o600);
   if (!fetched.complete) process.stderr.write(`${config.workflow}: the export stopped before its oldest run; the next run reads from ${pendingSince} again.\n`);
   return {

@@ -40,6 +40,8 @@ export interface RunStore {
   readonly schemaVersion: 1;
   readonly repo: string;
   readonly workflow: string;
+  /** The `--gate` job name these stored timings were measured against (`undefined` for legacy stores written before gate tracking). */
+  readonly gate?: string | null;
   /**
    * The first day of an export that stopped before its oldest run (its limit,
    * or GitHub's listing cap), so the next run reads from there again instead
@@ -53,6 +55,7 @@ export interface RunStore {
 export interface TimingsExport {
   readonly repo: string;
   readonly workflow: string;
+  readonly gate?: string | null;
   /** The first UTC day the export read, or null when it read the latest runs instead. */
   readonly since: string | null;
   readonly complete: boolean;
@@ -121,9 +124,11 @@ function exportHeader(value: unknown, expectedRepo: string, source: string): Omi
   if (!isRecord(value) || value.schemaVersion !== 1) throw new Error(`${source} is not an agent-tool ci timings export (schemaVersion 1).`);
   if (value.repo !== expectedRepo) throw new Error(`${source} describes ${String(value.repo)}, not ${expectedRepo}.`);
   if (typeof value.workflow !== "string" || !Array.isArray(value.runs)) throw new Error(`${source} has no workflow or runs.`);
+  const gate = "gate" in value && (value.gate === null || typeof value.gate === "string") ? value.gate : undefined;
   return {
     repo: expectedRepo,
     workflow: value.workflow,
+    ...(gate !== undefined ? { gate } : {}),
     since: dayOrNull(value.since),
     complete: value.complete === true,
     skipped: nullableCount(value.skipped) ?? 0,
@@ -168,9 +173,12 @@ export function parseTimingsJsonlLine(line: string, expectedRepo: string, expect
  * Serialize finished runs from `store` into a compact `--known` file for
  * `agent-tool ci timings --json`, keeping only identity, conclusion, and
  * non-null Turbo counts (omitting `turbo` when null so `--turbo-cache` still
- * populates runs that have not had their logs read yet).
+ * populates runs that have not had their logs read yet). Returns null when the
+ * store has no recorded gate or its gate differs from `gate`, so changed or
+ * legacy timings are refreshed instead of skipped.
  */
 export function serializeKnownRuns(store: RunStore, gate: string | null): string | null {
+  if (store.gate !== gate) return null;
   const known = store.runs
     .filter(run => run.conclusion !== null && run.conclusion !== "")
     .map(run => ({
@@ -269,7 +277,18 @@ export function parseRunStore(text: string, repo: string, workflow: string, sour
   if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.runs)) throw new Error(`${source} is not a ci:report run store.`);
   if (value.repo !== repo || value.workflow !== workflow)
     throw new Error(`${source} holds ${String(value.repo)} ${String(value.workflow)}, not ${repo} ${workflow}.`);
-  return { schemaVersion: 1, repo, workflow, pendingSince: dayOrNull(value.pendingSince), runs: value.runs.map(parseRun) };
+  if ("gate" in value && value.gate !== undefined && value.gate !== null && typeof value.gate !== "string") {
+    throw new Error(`${source} has an invalid gate field.`);
+  }
+  const gate = "gate" in value && value.gate !== undefined ? (value.gate as string | null) : undefined;
+  return {
+    schemaVersion: 1,
+    repo,
+    workflow,
+    ...(gate !== undefined ? { gate } : {}),
+    pendingSince: dayOrNull(value.pendingSince),
+    runs: value.runs.map(parseRun),
+  };
 }
 
 export function readRunStore(file: string, repo: string, workflow: string): RunStore {
