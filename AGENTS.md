@@ -148,9 +148,10 @@ build.
 
 ## Screenshots
 
-Screenshots are captured once into `../matrix-artifacts` and shared by every
-clone; capture and check them with the `take-screenshots` skill
-([docs/artifacts.md](docs/artifacts.md)), never per deploy.
+Screenshots and marketing videos are captured once into `../matrix-artifacts`
+and shared by every clone; capture and check them with the `take-screenshots`
+and `take-videos` skills ([docs/artifacts.md](docs/artifacts.md)), never per
+deploy.
 
 ## Store releases
 

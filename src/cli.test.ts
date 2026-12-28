@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MINIMUM_AGENT_TOOL, RULES } from "./audit";
-import { main, parseBaseHealthReport, parsePushGateReport, parseScreenshotLinks, type Services } from "./cli";
+import { main, parseBaseHealthReport, parsePushGateReport, parseStoreLinks, type Services } from "./cli";
 import { checkoutFixture, gitIn, gitInit, tempDir } from "./testFixtures";
 
 let root: string;
@@ -89,6 +89,7 @@ function fakeServices(overrides: Partial<Services> = {}) {
     deslop: () => 0,
     stateMachines: () => 0,
     screenshotLinks: () => ({ unlinked: [], blocked: [] }),
+    videoLinks: () => ({ unlinked: [], blocked: [] }),
     personalSkills: () => [],
     reviewSync: () => undefined,
     ...overrides,
@@ -168,6 +169,27 @@ test("health suggests linking clones that miss the shared screenshot store, afte
   expect(unread.writes.join("")).not.toContain("Screenshots");
 });
 
+test("health suggests linking clones that miss the shared video store", async () => {
+  const links = { unlinked: ["tearleads2", "balebase"], blocked: ["tearleads11"] };
+  const { services, writes } = fakeServices({ videoLinks: () => links });
+  expect(await main(["health"], root, undefined, services)).toBe(0);
+  const report = JSON.parse(writes.join("")) as { videos: unknown; suggestions: string[] };
+  expect(report.videos).toEqual(links);
+  expect(report.suggestions.slice(-2)).toEqual([
+    "Link 2 clones to the shared video store (tearleads2, balebase): `bun run artifacts:videos link --all --apply`; see docs/artifacts.md.",
+    "Decide how to link 1 clone to the shared video store (tearleads11): `bun run artifacts:videos link --all` says what each needs; see docs/artifacts.md.",
+  ]);
+  const markdown = fakeServices({ videoLinks: () => links });
+  expect(await main(["health", "--markdown"], root, undefined, markdown.services)).toBe(0);
+  expect(markdown.writes.join("")).toContain("- Videos: tearleads2, balebase not linked to the shared store; tearleads11 waiting on a decision.");
+  const linked = fakeServices();
+  expect(await main(["health", "--markdown"], root, undefined, linked.services)).toBe(0);
+  expect(linked.writes.join("")).toContain("- Videos: every clone links the shared store.");
+  const unread = fakeServices({ videoLinks: () => undefined });
+  expect(await main(["health", "--markdown"], root, undefined, unread.services)).toBe(0);
+  expect(unread.writes.join("")).not.toContain("Videos");
+});
+
 test("health suggests removing personal skills that override managed ones, with the machine's other suggestions", async () => {
   const personal = ["~/.agents/skills/space-cleanup", "~/.claude2/skills/seo-optimization"];
   const { services, writes } = fakeServices({
@@ -226,12 +248,12 @@ test("reads which clones agent-tool's screenshots link --all dry run would link 
     { name: "own", before: "directory", blocked: ".screenshots holds a capture and the store already holds another" },
     { name: "first", before: "directory", action: "move-and-link" },
   ];
-  expect(parseScreenshotLinks(JSON.stringify({ artifacts: "/store", apply: false, results }))).toEqual({
+  expect(parseStoreLinks(JSON.stringify({ artifacts: "/store", apply: false, results }))).toEqual({
     unlinked: ["tearleads2", "first"],
     blocked: ["fork", "own"],
   });
-  expect(parseScreenshotLinks("[]")).toEqual({ unlinked: [], blocked: [] });
-  for (const output of ["", "not json", "null", "{}", '[{"name":"x"}]']) expect(parseScreenshotLinks(output)).toBeUndefined();
+  expect(parseStoreLinks("[]")).toEqual({ unlinked: [], blocked: [] });
+  for (const output of ["", "not json", "null", "{}", '[{"name":"x"}]']) expect(parseStoreLinks(output)).toBeUndefined();
 });
 
 test("health suggests keeping Git on SSH right after disk and leftover processes", async () => {

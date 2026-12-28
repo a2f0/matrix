@@ -639,12 +639,12 @@ check it. Change it only at the user's request.
 
 A skill every repository uses ships in agent-tool's managed bundle, so each
 repository pins, installs, and checks it like the rest: space-cleanup,
-performance-pass, and take-screenshots, which matrix owned, and
+performance-pass, and take-screenshots, which matrix owned,
 seo-optimization, app-store-readiness, and audit-trails, which balebase owned,
-and deslopify-refactor and optimize-ci, which agent-tool added. Their scripts are
-agent-tool commands (`space`, `perf`, `screenshots`, `seo probe`, `deslop`, and
-`ci timings`), run with each checkout's pin. A skill only one repository uses
-stays in that repository's skill folders.
+and deslopify-refactor, optimize-ci, and take-videos, which agent-tool added.
+Their scripts are agent-tool commands (`space`, `perf`, `screenshots`, `videos`,
+`seo probe`, `deslop`, and `ci timings`), run with each checkout's pin. A skill
+only one repository uses stays in that repository's skill folders.
 
 Install them only through a repository's pin, never by linking a clone's copy
 into `~/.agents/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills`,
