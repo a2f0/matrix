@@ -21,11 +21,12 @@ const MIN_FREE_DISK_GIB = 50;
 const GIB = 1024 ** 3;
 
 /**
- * Clones of the screenshot store's projects whose .screenshots does not link it
- * (docs/artifacts.md): `unlinked` ones `link --all --apply` links, and
- * `blocked` ones wait on a person, such as a clone holding its own capture.
+ * Clones of a shared artifact store's projects whose `.screenshots` or `.videos`
+ * does not link it (docs/artifacts.md): `unlinked` ones `link --all --apply`
+ * links, and `blocked` ones wait on a person, such as a clone holding its own
+ * capture.
  */
-export interface ScreenshotLinks {
+export interface StoreLinks {
   readonly unlinked: string[];
   readonly blocked: string[];
 }
@@ -59,9 +60,9 @@ export interface HealthInputs {
   /** Present only with --remote: the workspace's and each checkout's branches on GitHub, from agent-tool's `branch prune` preview. */
   readonly branches?: RemoteBranches[];
   /** Clones on this machine whose .screenshots does not link the shared store; absent when that could not be read. */
-  readonly screenshots?: ScreenshotLinks;
+  readonly screenshots?: StoreLinks;
   /** Clones on this machine whose .videos does not link the shared store; absent when that could not be read. */
-  readonly videos?: ScreenshotLinks;
+  readonly videos?: StoreLinks;
   /** Personal skills named like a skill agent-tool manages here, which override that managed copy; `~/...` under the home directory. */
   readonly personalSkills?: string[];
   /** Pending local review ledger events waiting to sync to private R2; absent when telemetry sync is disabled. */
@@ -100,8 +101,8 @@ export interface Health {
   };
   /** With --remote: branches on GitHub that lead nowhere, per repository. */
   readonly branches?: RemoteBranches[];
-  readonly screenshots?: ScreenshotLinks;
-  readonly videos?: ScreenshotLinks;
+  readonly screenshots?: StoreLinks;
+  readonly videos?: StoreLinks;
   readonly personalSkills?: string[];
   readonly reviewSync?: ReviewSyncHealth;
   readonly sweeps: {
@@ -161,7 +162,7 @@ function defaultBranchSuggestions(branches: DefaultBranchHealth[]): string[] {
   });
 }
 
-function storeSuggestions(links: ScreenshotLinks | undefined, noun: string, command: string): string[] {
+function storeSuggestions(links: StoreLinks | undefined, noun: string, command: string): string[] {
   const suggestions: string[] = [];
   if (links?.unlinked.length)
     suggestions.push(
@@ -191,7 +192,7 @@ function installSuggestions(inputs: HealthInputs, stale: string[]): string[] {
   ];
 }
 
-/** Suggestions about the checkouts themselves: their state, installs, screenshot links, repositories discovery adds or loses, and branches left on GitHub. */
+/** Suggestions about the checkouts themselves: their state, installs, shared store links, repositories discovery adds or loses, and branches left on GitHub. */
 function checkoutSuggestions(inputs: HealthInputs, notReadyList: Array<{ repo: string; reason: string }>, stale: string[]): string[] {
   const suggestions: string[] = [];
   for (const { repo, reason } of notReadyList) suggestions.push(`Inspect ${repo} before the next sweep: ${reason}.`);
@@ -332,7 +333,7 @@ function defaultBranchesLine(branches: Health["defaultBranches"]): string {
   return `- Default branches: ${parts.join(", ")}.`;
 }
 
-function storeLinksLine(label: string, { unlinked, blocked }: ScreenshotLinks): string {
+function storeLinksLine(label: string, { unlinked, blocked }: StoreLinks): string {
   const parts = [
     ...(unlinked.length > 0 ? [`${list(unlinked)} not linked to the shared store`] : []),
     ...(blocked.length > 0 ? [`${list(blocked)} waiting on a decision`] : []),

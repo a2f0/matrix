@@ -10,7 +10,7 @@ import { inspectDeps, markdownDeps } from "./deps";
 import { byName, listOwnerReposAsync, planDiscovery } from "./discover";
 import { type Gh, runGh } from "./gh";
 import { type GitTransport, inspectGitTransport } from "./gitTransport";
-import { assessHealth, type DefaultBranchHealth, type DiskSpace, markdownHealth, type ScreenshotLinks } from "./health";
+import { assessHealth, type DefaultBranchHealth, type DiskSpace, markdownHealth, type StoreLinks } from "./health";
 import { checkoutPath, cloneUrl, loadManifest, type Manifest, parseManifest, saveManifest, selectRepos } from "./manifest";
 import { count, parseOptions } from "./options";
 import { AGENT_TOOL, object, records } from "./packageJson";
@@ -102,9 +102,9 @@ export interface Services {
   /** agent-tool's `state-machines` over the given repositories, printing straight to the terminal; returns its exit status. */
   stateMachines(root: string, directories: string[], flags: string[]): number;
   /** Clones not linked to the shared screenshot store, from agent-tool's `screenshots link --all` dry run; undefined when unreadable. */
-  screenshotLinks(root: string): MaybePromise<ScreenshotLinks | undefined>;
+  screenshotLinks(root: string): MaybePromise<StoreLinks | undefined>;
   /** Clones not linked to the shared video store, from agent-tool's `videos link --all` dry run; undefined when unreadable. */
-  videoLinks(root: string): MaybePromise<ScreenshotLinks | undefined>;
+  videoLinks(root: string): MaybePromise<StoreLinks | undefined>;
   /** Personal skills on this machine named like a skill the workspace's agent-tool manages; undefined when unreadable. */
   personalSkills(root: string): string[] | undefined;
   /** Pending local review ledger events waiting to sync to private R2; undefined when telemetry sync is disabled. */
@@ -230,18 +230,18 @@ function stateMachines(root: string, directories: string[], flags: string[]): nu
  * agent-tool's `screenshots|videos link --all` dry run, with the workspace's pinned agent-tool:
  * it says which clones `--apply` would link and which wait on a decision.
  */
-async function artifactLinks(root: string, command: "screenshots" | "videos"): Promise<ScreenshotLinks | undefined> {
+async function artifactLinks(root: string, command: "screenshots" | "videos"): Promise<StoreLinks | undefined> {
   const result = await execAsync(path.join(root, "node_modules", ".bin", "agent-tool"), [command, "link", "--all", "--json"], {
     cwd: root,
     timeout: 60_000,
   });
   // It exits 1 when a clone waits on a decision, with the same report.
   if (result.error || (result.status !== 0 && result.status !== 1)) return undefined;
-  return parseScreenshotLinks(result.stdout);
+  return parseStoreLinks(result.stdout);
 }
 
 /** The clones a `link --all --json` dry run would link or reports blocked; undefined for any other output. */
-export function parseScreenshotLinks(stdout: string): ScreenshotLinks | undefined {
+export function parseStoreLinks(stdout: string): StoreLinks | undefined {
   let report: unknown;
   try {
     report = JSON.parse(stdout);

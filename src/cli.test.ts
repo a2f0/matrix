@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MINIMUM_AGENT_TOOL, RULES } from "./audit";
-import { main, parseBaseHealthReport, parsePushGateReport, parseScreenshotLinks, type Services } from "./cli";
+import { main, parseBaseHealthReport, parsePushGateReport, parseStoreLinks, type Services } from "./cli";
 import { checkoutFixture, gitIn, gitInit, tempDir } from "./testFixtures";
 
 let root: string;
@@ -248,12 +248,12 @@ test("reads which clones agent-tool's screenshots link --all dry run would link 
     { name: "own", before: "directory", blocked: ".screenshots holds a capture and the store already holds another" },
     { name: "first", before: "directory", action: "move-and-link" },
   ];
-  expect(parseScreenshotLinks(JSON.stringify({ artifacts: "/store", apply: false, results }))).toEqual({
+  expect(parseStoreLinks(JSON.stringify({ artifacts: "/store", apply: false, results }))).toEqual({
     unlinked: ["tearleads2", "first"],
     blocked: ["fork", "own"],
   });
-  expect(parseScreenshotLinks("[]")).toEqual({ unlinked: [], blocked: [] });
-  for (const output of ["", "not json", "null", "{}", '[{"name":"x"}]']) expect(parseScreenshotLinks(output)).toBeUndefined();
+  expect(parseStoreLinks("[]")).toEqual({ unlinked: [], blocked: [] });
+  for (const output of ["", "not json", "null", "{}", '[{"name":"x"}]']) expect(parseStoreLinks(output)).toBeUndefined();
 });
 
 test("health suggests keeping Git on SSH right after disk and leftover processes", async () => {

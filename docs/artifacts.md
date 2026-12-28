@@ -125,14 +125,15 @@ Repositories that capture screenshots without a `videos` script or `.videos`
 are skipped by `videos` until they adopt video capture.
 
 - `link` creates `.screenshots` as a relative symlink to
-  `<project>/screenshots`. An existing `.screenshots` directory moves into an
-  empty store; when both hold captures, or `.screenshots` links elsewhere, it
-  stops and reports instead of choosing. After comparing the two, `--supersede`
-  moves the clone's capture to `<project>/superseded/` and links it; nothing
-  is deleted. Images moved into the store have no `capture.json`, so builds
-  refuse them until one capture through `capture` records a commit. It also refuses when the root
-  `.gitignore` lists `.screenshots/` with a trailing slash, which does not
-  match a symlink.
+  `<project>/screenshots` (and for `videos`, `.videos` to `<project>/videos`).
+  An existing capture directory moves into an empty store; when both hold
+  captures, or the link points elsewhere, it stops and reports instead of
+  choosing. After comparing the two, `--supersede` moves the clone's capture
+  to `<project>/superseded/` (`videos-*` for videos) and links it; nothing is
+  deleted. Images moved into the store have no `capture.json`, so builds refuse
+  them until one capture through `capture` records a commit. It also refuses
+  when the root `.gitignore` lists `.screenshots/` or `.videos/` with a
+  trailing slash, which does not match a symlink.
 - `--all` selects every clone on this machine whose project the store already
   holds: Git repositories beside the store, linked worktrees included, and the
   checkouts of matrix workspaces beside it, which are exactly the places a
@@ -143,14 +144,16 @@ are skipped by `videos` until they adopt video capture.
   `capture`. `link --all --apply` links every clone in one run, and `status
   --all` exits 1 while any is not linked; `bun run health` suggests the link
   when one is not. `--supersede` still names its clone.
-- `capture` runs the repository's `screenshots` package script, forwarding
-  arguments after `--`, under the project's lock, so two clones never capture
-  into the store at once. The capture runs in its own process group, which
-  receives `SIGINT` and `SIGTERM`, and the lock is held until every process in
-  that group has exited. Once its checks pass, and before it starts, it links
-  every clone of the store's projects, itself first, whose `.screenshots` is
-  missing or an empty directory, so new clones and worktrees join without
-  anyone running `link`; a refused capture links nothing.
+- `capture` runs the repository's `screenshots` or `videos` package script,
+  forwarding arguments after `--`, under the project's lock (`.capture.lock`
+  for screenshots, `.videos.capture.lock` for videos), so two clones never
+  capture the same artifact kind into the store at once. The capture runs in
+  its own process group, which receives `SIGINT` and `SIGTERM`, and the lock is
+  held until every process in that group has exited. Once its checks pass, and
+  before it starts, it links every clone of the store's projects, itself first,
+  whose `.screenshots` or `.videos` is missing or an empty directory, so new
+  clones and worktrees join without anyone running `link`; a refused capture
+  links nothing.
   A clone holding its own capture, or one `link` refuses, is reported and left
   for a person. It refuses a clone with local changes, which would publish
   uncommitted work, unless `--allow-dirty`, which records `dirty: true` so
@@ -201,7 +204,8 @@ agent-tool's
 
 ## Locks
 
-A capture that is killed outright leaves `.capture.lock` behind. `capture`
+A capture that is killed outright leaves `.capture.lock` (screenshots) or
+`.videos.capture.lock` (videos) behind. `capture`
 reports a lock whose process is gone instead of removing it, since two
 processes recovering at once could each remove the other's fresh lock. The
 lock records the capture's process group, and while any process in it still

@@ -22,7 +22,7 @@ personal skills that override agent-tool's managed copies
 events when telemetry sync is enabled, checkouts that are not
 ready, red default branches ([base freshness](tooling.md#base-freshness)),
 stale installs,
-clones not linked to the [screenshot store](artifacts.md),
+clones not linked to the [screenshot or video store](artifacts.md),
 repositories to onboard or that discovery lost, branches left on GitHub
 ([below](#orphaned-branches)), failing audit rules, recurring
 sweep friction without a recorded resolution, unfinished sweep entries, and
