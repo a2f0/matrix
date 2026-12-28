@@ -43,6 +43,7 @@ bun run status
 | `bun run branches [repo...] [--apply]` | List branches on GitHub that merged or closed PRs left behind, and those holding commits on no PR; `--apply` deletes the former |
 | `bun run space [repo...] [--siblings] [--min-age <duration>] [--builds] [--deps] [--machine] [--apply]` | List regenerable, git-ignored output and caches to free disk space; `--siblings` adds matching clones and worktrees outside `checkouts/`, `--min-age` skips recently active repositories, `--apply` removes them |
 | `bun run artifacts <status\|link\|capture> [repo...] [--apply]` | Share screenshots through `../matrix-artifacts`: link each clone's `.screenshots`, capture under a lock, and report each capture's commit |
+| `bun run artifacts:videos <status\|link\|capture> [repo...] [--apply]` | Share marketing videos through `../matrix-artifacts`: link each clone's `.videos`, capture and assemble under a lock, and report each capture's commit |
 | `bun run perf <serve\|measure\|shot\|diff\|graph> [args...] [--from checkouts/<name>]` | Measure page load from a checkout: serve a build over HTTP/2, time cold loads to a ready signal, and diff screenshots for fidelity |
 | `bun run merged-commits [today\|yesterday\|YYYY-MM-DD] [--timezone IANA]` | Count original commits in merged PRs across the matrix, with separate workspace-inclusive totals |
 | `bun run contributions [--since YYYY-MM-DD] [--timezone IANA] [--profile DIR]` | Count each day's original commits in every matrix repository into the profile repository's history, backfilling missed days, for its web page's contributions grid |
@@ -220,11 +221,11 @@ in one Cloudflare R2 bucket per repository; see
 
 ## Screenshots
 
-Captured screenshots for every managed repository live in `../matrix-artifacts`,
-one namespace per repository, and each clone links its gitignored
-`.screenshots` there. A capture in one clone updates every clone, so a deploy
-from any of them publishes the newest screenshots without recapturing; see
-[docs/artifacts.md](docs/artifacts.md).
+Captured screenshots and marketing videos for every managed repository live in
+`../matrix-artifacts`, one namespace per repository, and each clone links its
+gitignored `.screenshots` and `.videos` there. A capture in one clone updates
+every clone, so a deploy or review from any of them uses the newest captures
+without recapturing; see [docs/artifacts.md](docs/artifacts.md).
 
 ## Sweeps
 

@@ -1,14 +1,14 @@
 # Artifacts
 
-Screenshots take minutes to capture and need simulators, browsers, and seeded
-data, so they are captured once and shared. Every clone of a repository, the
-matrix checkout and day-to-day clones alike, reads the same captures from one
-folder beside this workspace, `../matrix-artifacts` (normally
-`~/github/matrix-artifacts`), the way [secrets](secrets.md) live in
-`../matrix-secrets`. A capture in any clone updates them all, so a deploy from
-another clone publishes the newest screenshots instead of stale ones, and no
-clone has to recapture before it deploys. Set `MATRIX_ARTIFACTS_DIR` to use
-another location.
+Screenshots and marketing videos take minutes to capture and need simulators,
+browsers, `ffmpeg`, and seeded data, so they are captured once and shared.
+Every clone of a repository, the matrix checkout and day-to-day clones alike,
+reads the same captures from one folder beside this workspace,
+`../matrix-artifacts` (normally `~/github/matrix-artifacts`), the way
+[secrets](secrets.md) live in `../matrix-secrets`. A capture in any clone
+updates them all, so a deploy or review from another clone uses the newest
+captures without recapturing. Set `MATRIX_ARTIFACTS_DIR` to use another
+location.
 
 Brand images (icons, favicons, splash screens, store graphics) are not stored
 here. `agent-tool images build` renders them from the committed
@@ -21,11 +21,15 @@ publish another branch's icons; see [brand images](../AGENTS.md#brand-images).
 matrix-artifacts/
   <project>/         The repository's GitHub name (see Namespaces)
     screenshots/     Linked as each clone's gitignored .screenshots
-      capture.json   Provenance of the newest capture
-      ...            The repository's own capture layout
+      capture.json   Provenance of the newest screenshot capture
+      ...            The repository's own screenshot layout
+    videos/          Linked as each clone's gitignored .videos
+      capture.json   Provenance of the newest video capture
+      <cut>/         Per-cut raw WebM, captions, timeline, assembled MP4, and poster
     repository.json  The GitHub repository that owns the namespace
-    .capture.lock    Present while a capture runs
-    superseded/      Clones' older captures moved aside by link --supersede
+    .capture.lock    Present while a screenshot capture runs
+    .videos.capture.lock  Present while a video capture runs
+    superseded/      Clones' older captures moved aside by link --supersede (`videos-*` for videos)
     ci-timings.json  CI aggregates, written atomically by `bun run ci:report [--repo OWNER/NAME]`
     delivery.json    Delivery aggregates, written atomically by `bun run delivery:report [--repo OWNER/NAME]`
   reviews/           Pre-aggregated public review summary (not a repo namespace)
@@ -97,20 +101,28 @@ freshness checks.
 
 ## Commands
 
-The commands are agent-tool's `screenshots status|link|capture`, which the
-managed [take-screenshots skill](../.claude/skills/take-screenshots/SKILL.md)
-runs. From this workspace:
+The commands are agent-tool's `screenshots status|link|capture` and
+`videos status|link|capture`, which the managed
+[take-screenshots skill](../.claude/skills/take-screenshots/SKILL.md) and
+[take-videos skill](../.claude/skills/take-videos/SKILL.md) run. From this
+workspace:
 
 ```sh
-bun run artifacts status [repo...] [--all]    # link state and newest capture
+bun run artifacts status [repo...] [--all]    # screenshot link state and newest capture
 bun run artifacts link [repo...] [--all] [--apply] [--supersede]   # point .screenshots at the store
 bun run artifacts capture <repo> [--apply] [--allow-dirty] [-- args...]
+
+bun run artifacts:videos status [repo...] [--all]       # video link state and newest capture
+bun run artifacts:videos link [repo...] [--all] [--apply] [--supersede]      # point .videos at the store
+bun run artifacts:videos capture <repo> [--apply] [--allow-dirty] [-- args...]
 ```
 
-From any other clone, run its pinned `agent-tool screenshots <command>`. Each
-is a dry run until `--apply`; `--json` prints the report as JSON. With no
-names, the workspace selects every checkout that captures screenshots, and a
-clone selects itself.
+From any other clone, run its pinned `agent-tool screenshots <command>` or
+`agent-tool videos <command>`. Each is a dry run until `--apply`; `--json`
+prints the report as JSON. With no names, the workspace selects every checkout
+that captures that artifact kind, and a clone selects itself.
+Repositories that capture screenshots without a `videos` script or `.videos`
+are skipped by `videos` until they adopt video capture.
 
 - `link` creates `.screenshots` as a relative symlink to
   `<project>/screenshots`. An existing `.screenshots` directory moves into an
@@ -200,9 +212,15 @@ runs, the error names the group to stop; delete the file once it is gone.
 What a repository that captures screenshots must provide (the `screenshots`
 package script, the ignore pattern, the output layout, and how builds read
 captures) is
-[adding capture to a repository](../.claude/skills/take-screenshots/references/adding-capture.md).
-`bun run audit --rule screenshots-store` checks the script and ignore pattern,
-and `--rule screenshots-gallery` checks that a website stages captures with
-agent-tool.
+[adding screenshot capture to a repository](../.claude/skills/take-screenshots/references/adding-capture.md).
+What a repository that captures marketing or demo videos must provide (the
+`videos` package script, `.videos` ignore pattern without a trailing slash,
+`VIDEO_OUTPUT_DIR`, shared-store guard, and per-cut output layout) is
+[adding video capture to a repository](../.claude/skills/take-videos/references/adding-capture.md).
+`bun run audit --rule screenshots-store` and `bun run audit --rule videos-store`
+check each script and ignore pattern, and `--rule screenshots-gallery` checks
+that a website stages screenshot captures with agent-tool.
 
-Agents follow the [take-screenshots skill's rules](../.claude/skills/take-screenshots/SKILL.md#rules).
+Agents follow the
+[take-screenshots skill's rules](../.claude/skills/take-screenshots/SKILL.md#rules)
+and the [take-videos skill's rules](../.claude/skills/take-videos/SKILL.md#rules).

@@ -60,6 +60,8 @@ export interface HealthInputs {
   readonly branches?: RemoteBranches[];
   /** Clones on this machine whose .screenshots does not link the shared store; absent when that could not be read. */
   readonly screenshots?: ScreenshotLinks;
+  /** Clones on this machine whose .videos does not link the shared store; absent when that could not be read. */
+  readonly videos?: ScreenshotLinks;
   /** Personal skills named like a skill agent-tool manages here, which override that managed copy; `~/...` under the home directory. */
   readonly personalSkills?: string[];
   /** Pending local review ledger events waiting to sync to private R2; absent when telemetry sync is disabled. */
@@ -99,6 +101,7 @@ export interface Health {
   /** With --remote: branches on GitHub that lead nowhere, per repository. */
   readonly branches?: RemoteBranches[];
   readonly screenshots?: ScreenshotLinks;
+  readonly videos?: ScreenshotLinks;
   readonly personalSkills?: string[];
   readonly reviewSync?: ReviewSyncHealth;
   readonly sweeps: {
@@ -158,15 +161,15 @@ function defaultBranchSuggestions(branches: DefaultBranchHealth[]): string[] {
   });
 }
 
-function screenshotSuggestions(links: ScreenshotLinks | undefined): string[] {
+function storeSuggestions(links: ScreenshotLinks | undefined, noun: string, command: string): string[] {
   const suggestions: string[] = [];
   if (links?.unlinked.length)
     suggestions.push(
-      `Link ${plural(links.unlinked.length, "clone")} to the shared screenshot store (${list(links.unlinked)}): \`bun run artifacts link --all --apply\`; see docs/artifacts.md.`,
+      `Link ${plural(links.unlinked.length, "clone")} to the shared ${noun} store (${list(links.unlinked)}): \`bun run ${command} link --all --apply\`; see docs/artifacts.md.`,
     );
   if (links?.blocked.length)
     suggestions.push(
-      `Decide how to link ${plural(links.blocked.length, "clone")} to the shared screenshot store (${list(links.blocked)}): \`bun run artifacts link --all\` says what each needs; see docs/artifacts.md.`,
+      `Decide how to link ${plural(links.blocked.length, "clone")} to the shared ${noun} store (${list(links.blocked)}): \`bun run ${command} link --all\` says what each needs; see docs/artifacts.md.`,
     );
   return suggestions;
 }
@@ -194,7 +197,8 @@ function checkoutSuggestions(inputs: HealthInputs, notReadyList: Array<{ repo: s
   for (const { repo, reason } of notReadyList) suggestions.push(`Inspect ${repo} before the next sweep: ${reason}.`);
   suggestions.push(...defaultBranchSuggestions(inputs.defaultBranches ?? []));
   suggestions.push(...installSuggestions(inputs, stale));
-  suggestions.push(...screenshotSuggestions(inputs.screenshots));
+  suggestions.push(...storeSuggestions(inputs.screenshots, "screenshot", "artifacts"));
+  suggestions.push(...storeSuggestions(inputs.videos, "video", "artifacts:videos"));
   for (const repo of inputs.discovery?.added ?? []) suggestions.push(`Onboard ${repo}: \`bun run discover --apply\`, then the onboarding steps in AGENTS.md.`);
   for (const repo of inputs.discovery?.notDiscovered ?? [])
     suggestions.push(`Check ${repo}: it is managed, but discovery no longer finds it (renamed, archived, or no longer public?).`);
@@ -236,6 +240,7 @@ function optionalHealthFields(inputs: HealthInputs, low: boolean, leftover: stri
     ...(inputs.defaultBranches && { defaultBranches: groupDefaultBranches(inputs.defaultBranches) }),
     ...(inputs.branches && { branches: inputs.branches }),
     ...(inputs.screenshots && { screenshots: inputs.screenshots }),
+    ...(inputs.videos && { videos: inputs.videos }),
     ...(inputs.personalSkills && { personalSkills: inputs.personalSkills }),
     ...(inputs.reviewSync && { reviewSync: inputs.reviewSync }),
   };
@@ -327,12 +332,12 @@ function defaultBranchesLine(branches: Health["defaultBranches"]): string {
   return `- Default branches: ${parts.join(", ")}.`;
 }
 
-function screenshotsLine({ unlinked, blocked }: ScreenshotLinks): string {
+function storeLinksLine(label: string, { unlinked, blocked }: ScreenshotLinks): string {
   const parts = [
     ...(unlinked.length > 0 ? [`${list(unlinked)} not linked to the shared store`] : []),
     ...(blocked.length > 0 ? [`${list(blocked)} waiting on a decision`] : []),
   ];
-  return `- Screenshots: ${parts.length === 0 ? "every clone links the shared store" : parts.join("; ")}.`;
+  return `- ${label}: ${parts.length === 0 ? "every clone links the shared store" : parts.join("; ")}.`;
 }
 
 function personalSkillsLine(paths: string[]): string {
@@ -353,7 +358,7 @@ function sweepsLine(sweeps: Health["sweeps"]): string {
 
 /** The report as Markdown, for a person, a scheduled run's message, or an issue. */
 export function markdownHealth(health: Health, at = new Date()): string {
-  const { checkouts, audit, discovery, disk, running, git, defaultBranches, branches, screenshots, personalSkills, reviewSync, sweeps } = health;
+  const { checkouts, audit, discovery, disk, running, git, defaultBranches, branches, screenshots, videos, personalSkills, reviewSync, sweeps } = health;
   const lines = [
     "# Matrix health",
     "",
@@ -367,7 +372,8 @@ export function markdownHealth(health: Health, at = new Date()): string {
     discoveryLine(discovery),
     defaultBranchesLine(defaultBranches),
     branchesLine(branches),
-    ...(screenshots ? [screenshotsLine(screenshots)] : []),
+    ...(screenshots ? [storeLinksLine("Screenshots", screenshots)] : []),
+    ...(videos ? [storeLinksLine("Videos", videos)] : []),
     ...(personalSkills ? [personalSkillsLine(personalSkills)] : []),
     ...(reviewSync ? [reviewSyncLine(reviewSync)] : []),
     sweepsLine(sweeps),

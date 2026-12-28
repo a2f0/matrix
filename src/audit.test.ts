@@ -63,6 +63,7 @@ describe("audit", () => {
       skipped: [
         { rule: "brand-images", detail: "no assets/brand" },
         { rule: "screenshots-store", detail: "captures no screenshots" },
+        { rule: "videos-store", detail: "captures no videos" },
         { rule: "screenshots-gallery", detail: "no website that shows captured screenshots" },
         { rule: "import-cycle-guard", detail: "no TypeScript sources or Python package" },
         { rule: "mise-lock", detail: "declares no mise tools" },
@@ -597,6 +598,20 @@ describe("audit", () => {
     );
     expect(
       rule("ok", { ".gitignore": ".DS_Store\n/.screenshots\n", "package.json": JSON.stringify({ scripts: { screenshots: "sh capture.sh" } }) }),
+    ).toBeUndefined();
+  });
+
+  test("requires a videos script and an ignore pattern that matches the store link", () => {
+    const rule = (name: string, files: Record<string, string>) => failures(checkout(name, files), ["videos-store"])["videos-store"];
+    expect(rule("no-video-capture", {})).toBeUndefined();
+    expect(rule("slashed-videos", { ".gitignore": ".DS_Store\n.videos/\n" })).toBe(
+      "ignores .videos but has no videos package script; the root .gitignore does not list .videos without a trailing slash",
+    );
+    expect(rule("unignored-videos", { "package.json": JSON.stringify({ scripts: { videos: "sh capture.sh" } }) })).toBe(
+      "the root .gitignore does not list .videos without a trailing slash",
+    );
+    expect(
+      rule("videos-ok", { ".gitignore": ".DS_Store\n.videos\n", "package.json": JSON.stringify({ scripts: { videos: "sh capture.sh" } }) }),
     ).toBeUndefined();
   });
 

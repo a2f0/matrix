@@ -544,6 +544,22 @@ export const RULES: readonly Rule[] = [
     },
   },
   {
+    id: "videos-store",
+    summary: "Video captures run as `bun run videos` into .videos, ignored so it can link to the shared store",
+    source: "docs/artifacts.md#repository-contract",
+    check: checkout => {
+      const ignore = (checkout.read(".gitignore") ?? "").split("\n").map(line => line.trim());
+      const script = checkout.scripts.videos;
+      if (typeof script !== "string" && !ignore.some(line => /^(\/|\*\*\/)?\.videos\/?$/.test(line))) return skip("captures no videos");
+      const found: string[] = [];
+      if (typeof script !== "string") found.push("ignores .videos but has no videos package script");
+      // A trailing slash matches only a directory, so the store link would show as untracked.
+      if (![".videos", "/.videos", "**/.videos"].some(pattern => ignore.includes(pattern)))
+        found.push("the root .gitignore does not list .videos without a trailing slash");
+      return problems(found);
+    },
+  },
+  {
     id: "screenshots-gallery",
     summary: "A website that shows captured screenshots stages them with agent-tool's screenshots build, not a copied guard",
     source: "docs/artifacts.md#repository-contract",

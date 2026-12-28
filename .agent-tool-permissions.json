@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "agentToolVersion": "0.1.119",
+  "agentToolVersion": "0.1.120",
   "scope": "all",
   "claude": {
     "allow": [
@@ -49,6 +49,7 @@
       "Bash(bun run agent-tool proc list *)",
       "Bash(bun run agent-tool perf diff *)",
       "Bash(bun run agent-tool screenshots status *)",
+      "Bash(bun run agent-tool videos status *)",
       "Bash(bun run agent-tool bun install *)",
       "Bash(bun run agent-tool bun update *)",
       "Bash(bun run agent-tool bun remove *)",
@@ -125,6 +126,7 @@
       "Bash(node_modules/.bin/agent-tool proc list *)",
       "Bash(node_modules/.bin/agent-tool perf diff *)",
       "Bash(node_modules/.bin/agent-tool screenshots status *)",
+      "Bash(node_modules/.bin/agent-tool videos status *)",
       "Bash(node_modules/.bin/agent-tool bun install *)",
       "Bash(node_modules/.bin/agent-tool bun update *)",
       "Bash(node_modules/.bin/agent-tool bun remove *)",
@@ -201,6 +203,7 @@
       "Bash(agent-tool proc list *)",
       "Bash(agent-tool perf diff *)",
       "Bash(agent-tool screenshots status *)",
+      "Bash(agent-tool videos status *)",
       "Bash(agent-tool bun install *)",
       "Bash(agent-tool bun update *)",
       "Bash(agent-tool bun remove *)",
@@ -237,6 +240,6 @@
   },
   "codex": {
     "file": ".codex/rules/agent-tool.rules",
-    "sha256": "0ef35f397fc20ed2da6968a2bf8a7e0b0fd7ebfa1ea462e9da760d5d1f7bfcb1"
+    "sha256": "1eaad816060fc16a48496bb3619d59c35610a3f032b77e90100bbaf3bcaf833d"
   }
 }
