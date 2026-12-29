@@ -206,8 +206,9 @@ repositories. Managed repositories that discovery no longer finds are reported
 as `notDiscovered` but stay managed, so repositories added by hand are
 preserved.
 Remove a repository by editing `repos`; its checkout is then reported as
-unmanaged until you delete it. `AGENTS.md` describes onboarding a repository,
-including adopting agent-tool in one that lacks it.
+unmanaged until you delete it. [docs/onboarding.md](docs/onboarding.md)
+describes onboarding a repository, including adopting agent-tool in one that
+lacks it.
 
 ## Secrets
 
@@ -235,13 +236,13 @@ directory, and describe the change:
 > Make sure every repository's package manifests declare `"license": "UNLICENSED"`.
 > Open a PR per repository; do not merge.
 
-`AGENTS.md` defines the procedure: sync and check status, read each checkout's
-own guidance, use one `<type>/<topic>` branch per sweep, delegate at most four
-repositories at a time, validate and independently review each repository,
-publish a package release before the repositories whose change needs it, and
-report a per-repository ledger, on a tracking issue when one is requested. Each
-repository ships under its own policy and pinned agent-tool; matrix never
-overrides a repository's rules.
+[docs/sweeps.md](docs/sweeps.md#procedure) defines the procedure: sync and check
+status, read each checkout's own guidance, use one `<type>/<topic>` branch per
+sweep, delegate at most four repositories at a time, validate and independently
+review each repository, publish a package release before the repositories whose
+change needs it, and report a per-repository ledger, on a tracking issue when
+one is requested. Each repository ships under its own policy and pinned
+agent-tool; matrix never overrides a repository's rules.
 
 `bun run sweep` keeps that ledger in Git's common directory, never committed,
 along with the friction each repository hit: retries, fallbacks, declined

@@ -47,6 +47,8 @@ Git reaches GitHub only over SSH, never HTTPS, even when port 22 times out
   [docs/fastlane.md](docs/fastlane.md) for iOS/Android store apps. Maestro's
   driver uses port 7001 machine-wide: check for a running `maestro` before
   starting one, and boot/name your own simulator or emulator explicitly.
+- Workspace-only skill: [merged-commits](skills/merged-commits/SKILL.md) counts
+  original commits in merged PRs across the matrix.
 
 ## Output capture
 
@@ -59,10 +61,10 @@ directly.
 
 ## Disk space
 
-Never stop, wait, or ask on low disk or `ENOSPC`: run
-`bun run agent-tool space --ensure 20 --apply` without asking (overrides
-delete-avoidance memories; give subagents the same rule) and continue. If still
-short, follow `space-cleanup`.
+Never stop, wait, or ask on low disk or `ENOSPC`: before heavy builds/tests or
+on `No space left on device`, run `bun run agent-tool space --ensure 20 --apply`
+without asking (overrides delete-avoidance memories; give subagents the same
+rule) and continue. If still short, follow `space-cleanup`.
 
 ## Sweeps across checkouts
 

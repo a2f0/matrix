@@ -559,10 +559,10 @@ whatever was active in the last 8 hours, so it does not replace this.
 ```markdown
 ## Disk space
 
-Never stop, wait, or ask on low disk or `ENOSPC`: run
-`bun run agent-tool space --ensure 20 --apply` without asking (overrides
-delete-avoidance memories; give subagents the same rule) and continue. If still
-short, follow `space-cleanup`.
+Never stop, wait, or ask on low disk or `ENOSPC`: before heavy builds/tests or
+on `No space left on device`, run `bun run agent-tool space --ensure 20 --apply`
+without asking (overrides delete-avoidance memories; give subagents the same
+rule) and continue. If still short, follow `space-cleanup`.
 ```
 
 ## Harness permissions
