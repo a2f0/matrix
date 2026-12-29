@@ -589,12 +589,14 @@ files. Every managed repository that pins agent-tool:
   runners such as `tsx`.
 
 Agents then run tests and classified executables through
-`agent-tool bun test|x`, open issues through `agent-tool issue open`, and change
-dependencies through `agent-tool bun update|remove`. From 0.1.121 onward,
-generated Claude (`permissions.deny`) and Codex (`decision="forbidden"`) rules
-also block direct `gh pr merge`, `npm publish`, and `bun publish` so merges
-always go through `agent-tool pr merge` and publishes through verified CI
-workflows. Adding a dependency, merges, and publishing prompt in Codex. For
+`agent-tool bun test|x` and change dependencies through
+`agent-tool bun update|remove`. From 0.1.121 onward, generated Claude
+(`permissions.deny`) and Codex (`decision="forbidden"`) rules also block direct
+`gh pr merge`, `npm publish`, and `bun publish` so merges always go through
+`agent-tool pr merge` and publishes through verified CI workflows. From 0.1.122
+onward, `agent-tool issue open` is classified as `release` (no longer
+pre-approved) so issues are opened only on explicit request. Adding a
+dependency, opening an issue, merges, and publishing prompt in Codex. For
 Claude Code the generated allow/deny rules leave asking classes to the user's
 mode, since an explicit Claude `ask` rule prompts even in `bypassPermissions`.
 Package scripts are not classified, so `bun run` and `agent:run` keep the
