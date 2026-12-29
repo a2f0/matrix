@@ -118,7 +118,7 @@ elapsed time matching the reported age, and your own harness as its parent
 arguments, which may hold secrets. Notes say when no
 agent harness was found, so an empty list there means unknown, not none. Inside a
 single checkout, `agent-tool teardown` is the same check, and the shared
-`ship-pr`, `open-pr`, and `reset` skills run it before reporting work done, in
+`ship-pr` and `reset` skills run it before reporting work done, in
 every harness.
 
 ## Freeing disk space

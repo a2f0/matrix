@@ -13,7 +13,7 @@ location.
 Brand images (icons, favicons, splash screens, store graphics) are not stored
 here. `agent-tool images build` renders them from the committed
 `assets/brand/*.svg` in seconds, so each clone renders its own and can never
-publish another branch's icons; see [brand images](../AGENTS.md#brand-images).
+publish another branch's icons; see [brand images](tooling.md#brand-images).
 
 ## Layout
 
@@ -103,9 +103,8 @@ freshness checks.
 
 The commands are agent-tool's `screenshots status|link|capture` and
 `videos status|link|capture`, which the managed
-[take-screenshots skill](../.claude/skills/take-screenshots/SKILL.md) and
-[take-videos skill](../.claude/skills/take-videos/SKILL.md) run. From this
-workspace:
+[capture-artifacts skill](../.claude/skills/capture-artifacts/SKILL.md) runs.
+From this workspace:
 
 ```sh
 bun run artifacts status [repo...] [--all]    # screenshot link state and newest capture
@@ -216,15 +215,14 @@ runs, the error names the group to stop; delete the file once it is gone.
 What a repository that captures screenshots must provide (the `screenshots`
 package script, the ignore pattern, the output layout, and how builds read
 captures) is
-[adding screenshot capture to a repository](../.claude/skills/take-screenshots/references/adding-capture.md).
+[adding screenshot capture to a repository](../.claude/skills/capture-artifacts/references/adding-screenshots.md).
 What a repository that captures marketing or demo videos must provide (the
 `videos` package script, `.videos` ignore pattern without a trailing slash,
 `VIDEO_OUTPUT_DIR`, shared-store guard, and per-cut output layout) is
-[adding video capture to a repository](../.claude/skills/take-videos/references/adding-capture.md).
+[adding video capture to a repository](../.claude/skills/capture-artifacts/references/adding-videos.md).
 `bun run audit --rule screenshots-store` and `bun run audit --rule videos-store`
 check each script and ignore pattern, and `--rule screenshots-gallery` checks
 that a website stages screenshot captures with agent-tool.
 
 Agents follow the
-[take-screenshots skill's rules](../.claude/skills/take-screenshots/SKILL.md#rules)
-and the [take-videos skill's rules](../.claude/skills/take-videos/SKILL.md#rules).
+[capture-artifacts skill's rules](../.claude/skills/capture-artifacts/SKILL.md#rules).

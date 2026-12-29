@@ -23,20 +23,19 @@ first and check `branch` for checkouts that are not on their default branch.
 | Rule | Checks | Defined in |
 | --- | --- | --- |
 | `script-relative-paths` | Tracked `*.sh` wrappers under `scripts/` that immediately use the caller's Git root to exec a tracked helper | [Script locations](tooling.md#script-locations) |
-| `agents-md` | A tracked root `AGENTS.md` | [Onboarding](../AGENTS.md#onboarding-a-repository) step 4 |
+| `agents-md` | A tracked root `AGENTS.md` | [Onboarding](onboarding.md) step 4 |
 | `agents-md-size` | Every tracked `AGENTS.md`, at any depth, has at most 20,000 characters | [Agent guidance](tooling.md#agent-guidance) |
-| `no-claude-md` | No tracked `CLAUDE.md` at any depth | [Onboarding](../AGENTS.md#onboarding-a-repository) step 4 |
-| `no-gemini-config` | No tracked `GEMINI.md` or file under `.gemini/` at any depth and in any case, except Gemini Code Assist's root `.gemini/config.yaml` and `.gemini/styleguide.md` | [Onboarding](../AGENTS.md#onboarding-a-repository) step 4 |
-| `ds-store-ignored` | The root `.gitignore` lists `.DS_Store` (or `**/.DS_Store`) | [Onboarding](../AGENTS.md#onboarding-a-repository) step 5 |
-| `agent-tool-pin` | An exact `@a2f0/agent-tool` pin no older than the supported minimum (matching in any workspace member that also declares it), `agent-tool.json`, and `.agent-tool-skills.json`; agent-tool itself is exempt | [Onboarding](../AGENTS.md#onboarding-a-repository) steps 2 and 3 |
+| `no-claude-md` | No tracked `CLAUDE.md`, `.claude/rules/**`, or `.claude/commands/**` at any depth | [Onboarding](onboarding.md) step 4 |
+| `no-gemini-config` | No tracked `GEMINI.md` or file under `.gemini/` at any depth and in any case, except Gemini Code Assist's root `.gemini/config.yaml` and `.gemini/styleguide.md` | [Onboarding](onboarding.md) step 4 |
+| `ds-store-ignored` | The root `.gitignore` lists `.DS_Store` (or `**/.DS_Store`) | [Onboarding](onboarding.md) step 5 |
+| `agent-tool-pin` | An exact `@a2f0/agent-tool` pin no older than the supported minimum (matching in any workspace member that also declares it), `agent-tool.json`, and `.agent-tool-skills.json`; agent-tool itself is exempt | [Onboarding](onboarding.md) steps 2 and 3 |
 | `agent-tool-latest` | With `--remote`: the pin has trailed newer releases for under 7 days | [Dependency maintenance](dependency-upgrades.md) |
 | `output-capture` | `agent:run` and `agent:logs` package scripts, and an `Output capture` section in `AGENTS.md` that names both, or a paragraph when it has no sections | [Output capture](tooling.md#output-capture) |
-| `state-machines` | An `AGENTS.md` `State machines` section naming the `explicit-state-machines` skill, and that skill installed from agent-tool 0.1.51 (agent-tool itself ships it from `skills/`) | [State machines](tooling.md#state-machines) |
 | `disk-space` | An `AGENTS.md` `Disk space` section naming `space --ensure` and the `space-cleanup` skill, and that skill installed (agent-tool itself ships it from `skills/`); `agent-tool-pin` requires a release that has the command | [Disk space](tooling.md#disk-space) |
 | `readme-title` | The README's first line is an H1 with no link, and no standalone link line follows it; a profile repository (`<owner>/<owner>`) may have no README | [README files](tooling.md#readme-files) |
 | `readme-quick-start` | A `Quick start` section outside code blocks; a user's profile repository (`<owner>/<owner>`) has it in `docs/development.md` | [README files](tooling.md#readme-files) |
 | `readme-agent-free` | No output capture or skill paths in the README; agent-tool, whose product is agent tooling, is exempt | [README files](tooling.md#readme-files) |
-| `brand-images` | With `assets/brand/`: `logo.svg`, an `images` section in `agent-tool.json`, and no committed raster there | [Brand images](../AGENTS.md#brand-images) |
+| `brand-images` | With `assets/brand/`: `logo.svg`, an `images` section in `agent-tool.json`, and no committed raster there | [Brand images](tooling.md#brand-images) |
 | `screenshots-store` | With a `screenshots` package script or a `.screenshots` ignore rule: both, and the rule has no trailing slash, so `.screenshots` can link to the shared store | [Artifacts](artifacts.md#repository-contract) |
 | `videos-store` | With a `videos` package script or a `.videos` ignore rule: both, and the rule has no trailing slash, so `.videos` can link to the shared store | [Artifacts](artifacts.md#repository-contract) |
 | `screenshots-gallery` | With a `screenshots` package script and an Astro site: a `screenshots` target in `agent-tool.json`, a package script that runs `agent-tool screenshots build`, and no copy of the capture guard (`withSharedCapture`) outside tests | [Artifacts](artifacts.md#repository-contract) |

@@ -49,7 +49,7 @@
     "lint:branch-name": "agent-tool branch check"
   },
   "devDependencies": {
-    "@a2f0/agent-tool": "0.1.120",
+    "@a2f0/agent-tool": "0.1.121",
     "@biomejs/biome": "2.6.12",
     "@types/bun": "1.5.0",
     "knip": "6.58.0",

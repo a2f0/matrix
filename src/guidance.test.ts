@@ -14,7 +14,7 @@ import { supersededGuidance } from "./superseded";
  * or replacing a rule with a command `matrix audit` or agent-tool runs; raise
  * the budget only with a reason in the PR.
  */
-const AGENTS_MD_WORD_BUDGET = 2_800;
+const AGENTS_MD_WORD_BUDGET = 900;
 
 const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
 const DOCS = [

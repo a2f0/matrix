@@ -200,7 +200,7 @@ function checkoutSuggestions(inputs: HealthInputs, notReadyList: Array<{ repo: s
   suggestions.push(...installSuggestions(inputs, stale));
   suggestions.push(...storeSuggestions(inputs.screenshots, "screenshot", "artifacts"));
   suggestions.push(...storeSuggestions(inputs.videos, "video", "artifacts:videos"));
-  for (const repo of inputs.discovery?.added ?? []) suggestions.push(`Onboard ${repo}: \`bun run discover --apply\`, then the onboarding steps in AGENTS.md.`);
+  for (const repo of inputs.discovery?.added ?? []) suggestions.push(`Onboard ${repo}: \`bun run discover --apply\`, then follow docs/onboarding.md.`);
   for (const repo of inputs.discovery?.notDiscovered ?? [])
     suggestions.push(`Check ${repo}: it is managed, but discovery no longer finds it (renamed, archived, or no longer public?).`);
   suggestions.push(...branchSuggestions(inputs.branches ?? []));

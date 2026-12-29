@@ -109,7 +109,10 @@ hermes repo-context sync          # dry run: the clones it would trust
 hermes repo-context sync --apply
 ```
 
-Run `sync --apply` again after cloning a new checkout. The plugin's own
+Run `sync --apply` again after cloning a new checkout (or run
+`hermes skills trust <path>` directly). In an untrusted clone where discovery
+skips project skills, read `.agents/skills/<name>/SKILL.md` directly rather
+than falling back to a stale personal copy. The plugin's own
 [README](https://github.com/a2f0/hermes-repo-context) covers the rest of its
 commands. A fresh machine has no per-repository skills, so the agent jobs run
 without `a2f0-matrix` and `a2f0-tearleads` until the agent writes them again.

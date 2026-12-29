@@ -136,8 +136,8 @@ its README.
 
 ## Adoption and validation
 
-Follow the [onboarding rules](../AGENTS.md#onboarding-a-repository) and
-[sweep rules](../AGENTS.md#sweeps-across-checkouts) for publication order, package
+Follow the [onboarding rules](onboarding.md) and
+[sweep rules](sweeps.md#procedure) for publication order, package
 pins, managed skills, validation, shipping scope, and checkout cleanup.
 
 Managed skill and permission checks run in a CI job that already gates merges,
@@ -241,7 +241,11 @@ job it waits for runs the tests.
 
 ## Brand images
 
-The rules in [AGENTS.md](../AGENTS.md#brand-images) apply, and every website
+Repositories that render icons, splash screens, favicons, or store graphics keep
+their SVG sources in `assets/brand/` and declare every output in the `images`
+section of `agent-tool.json`; `agent-tool images build <target>` renders them
+(see agent-tool's `docs/images.md`). Never commit binary images, and do not add
+per-repository image scripts or ImageMagick dependencies. Every website
 serves `favicon.svg`, `favicon.ico` (16, 32, and 48 pixels), and an opaque
 180-pixel `apple-touch-icon.png` rendered from `assets/brand/logo.svg`, linked
 from each page head; balebase and tearleads are the references. Render them
@@ -382,19 +386,11 @@ head and tail; Claude Code warns from 40,000. Move reference material into
 ```markdown
 ## Output capture
 
-Run Bun tests through `bun run agent-tool bun test --log [-- args...]`, and
-other finite, noisy commands, such as installs, builds, linters, package
-scripts, and Git commands that run hooks, through
-`bun run agent:run --label <name> -- <command> [args...]`. Each keeps complete
-output in a private log, preserves the exit status, and prints a compact
-receipt, with a bounded excerpt of the log on failure. Read more with
-`bun run agent:logs <log-path>`, raising `--tail-lines` or `--max-bytes` as
-needed, or with a targeted search of the log. A zero exit does not rule out
-warnings: inspect required warnings, timings, and artifacts before accepting a
-check. Run reviews, version preparation, audits, infrastructure previews, and
-run-group checks directly so their results stay visible, and run interactive
-tools and servers directly too. Never narrow a suite or silence warnings to
-reduce output.
+Run Bun tests via `bun run agent-tool bun test --log [-- args...]` and other
+noisy finite commands via `bun run agent:run --label <name> -- <cmd> [args...]`;
+inspect logs with `bun run agent:logs <log-path>` for warnings and evidence.
+Run reviews, `versions prepare`, audits, previews, `run-group`, interactive
+tools, and servers directly.
 ```
 
 Repositories that do not use Bun's test runner keep `agent:run` for their tests;
@@ -512,8 +508,8 @@ current request can finish.
 Three pieces carry the standard, and all of them work in Antigravity CLI
 (`agy`), Claude Code, Codex, OpenCode, Hermes, and omp:
 
-- The `explicit-state-machines` skill, which agent-tool ships as a managed
-  skill from 0.1.51 (`agent-tool skills install --apply` puts it in
+- The `explicit-state-machines` skill, which agent-tool installs under the
+  `code` profile (`agent-tool skills install --apply` puts it in
   `.agents/skills` and `.claude/skills`). It holds what to convert, what to
   leave alone, recipes per language, and cross-repository lessons. Change it
   in agent-tool, never in an installed copy.
@@ -527,23 +523,11 @@ Three pieces carry the standard, and all of them work in Antigravity CLI
   unchanged. Keep it in the shared prompt: a repository `REVIEW.md` would
   replace its `AGENTS.md` as review policy.
 
-Each repository's `AGENTS.md` has a `State machines` section adapted from the
-text below, with the repository's own conventions after it: the tag name,
-where transition functions live, and the stateful areas where machines cluster.
-An `AGENTS.md` without sections carries it as a paragraph. The audit's
-`state-machines` rule checks the section and the installed skill.
-
-```markdown
-## State machines
-
-Make implicit state machines explicit when you write or change code: one closed
-state type (a discriminated union, enum, or sealed type) carrying each state's
-data, typed events, and one pure transition function, with effects run on
-entering a state and async work tagged so only the current request can finish.
-Follow the `explicit-state-machines` skill for what to convert, what to leave
-alone, and how to prove behavior did not change; `agent-tool state-machines`
-lists leads. Reviews flag new implicit machines.
-```
+Do not duplicate the generic state-machine definition into every `AGENTS.md`
+(that causes harnesses to over-trigger the skill on ordinary edits and forces
+disclaimers into config-only repos). Repositories with non-obvious local
+conventions (tag names, cross-platform parity, compare-and-set SQL transitions)
+record a short 1–3 line note in `AGENTS.md`.
 
 ## Disk space
 
@@ -575,12 +559,10 @@ whatever was active in the last 8 hours, so it does not replace this.
 ```markdown
 ## Disk space
 
-Never stop, wait, or ask because the disk is low or full. Before each heavy
-build or test suite, and whenever a command fails with `No space left on
-device`, run `bun run agent-tool space --ensure 20 --apply` and continue. It
-removes only regenerable caches and build output, so it needs no approval,
-whatever a saved memory about deleting says; give subagents the same rule. When
-it is not enough, follow the `space-cleanup` skill.
+Never stop, wait, or ask on low disk or `ENOSPC`: before heavy builds/tests or
+on `No space left on device`, run `bun run agent-tool space --ensure 20 --apply`
+without asking (overrides delete-avoidance memories; give subagents the same
+rule) and continue. If still short, follow `space-cleanup`.
 ```
 
 ## Harness permissions
@@ -607,13 +589,16 @@ files. Every managed repository that pins agent-tool:
   runners such as `tsx`.
 
 Agents then run tests and classified executables through
-`agent-tool bun test|x`, and change dependencies through
-`agent-tool bun update|remove`. Adding a dependency, merges, and publishing
-prompt in Codex. For Claude Code the generated rules only allow: an explicit
-Claude `ask` rule prompts even in `bypassPermissions` mode, so asking classes
-are left to the user's mode, and the guide's auto-mode block makes the
-classifier hold them until the user asks. Package scripts are not classified,
-so `bun run` and `agent:run` keep the harness default.
+`agent-tool bun test|x`, open issues through `agent-tool issue open`, and change
+dependencies through `agent-tool bun update|remove`. From 0.1.121 onward,
+generated Claude (`permissions.deny`) and Codex (`decision="forbidden"`) rules
+also block direct `gh pr merge`, `npm publish`, and `bun publish` so merges
+always go through `agent-tool pr merge` and publishes through verified CI
+workflows. Adding a dependency, merges, and publishing prompt in Codex. For
+Claude Code the generated allow/deny rules leave asking classes to the user's
+mode, since an explicit Claude `ask` rule prompts even in `bypassPermissions`.
+Package scripts are not classified, so `bun run` and `agent:run` keep the
+harness default.
 `bun run audit --rule harness-permissions` reports repositories that lack the
 files, have an unreadable manifest, or have no default-branch `push` or
 `pull_request` workflow that reaches `agent-tool permissions check`.
@@ -635,28 +620,40 @@ cooling-down and self reviewers (recording transient cooldowns locally per
 user). The user config file lives outside every checkout, so no audit rule can
 check it. Change it only at the user's request.
 
+## Search indexing
+
+Every public website carries complete production search/social metadata and
+keeps every non-production host (`staging`, previews, `*.workers.dev`)
+noindexed, checked via `agent-tool seo probe` and the managed `seo-optimization`
+skill (`web` profile). Change the shared skill upstream in `agent-tool` before
+diverging in one repository.
+
 ## Shared skills
 
-A skill every repository uses ships in agent-tool's managed bundle, so each
-repository pins, installs, and checks it like the rest: space-cleanup,
-performance-pass, and take-screenshots, which matrix owned,
-seo-optimization, app-store-readiness, and audit-trails, which balebase owned,
-and deslopify-refactor, optimize-ci, and take-videos, which agent-tool added.
-Their scripts are agent-tool commands (`space`, `perf`, `screenshots`, `videos`,
-`seo probe`, `deslop`, and `ci timings`), run with each checkout's pin. A skill
-only one repository uses stays in that repository's skill folders.
+Shared skills ship in agent-tool's managed bundle, and from 0.1.121 onward each
+repository selects only the profiles it needs in `agent-tool.json` (`skills`:
+`core`, plus opt-in `code`, `web`, `mobile`, `backend`, `media`, `ci`,
+`refactor`): `space-cleanup`, `performance-pass`, `capture-artifacts`
+(consolidating screenshots and videos), `seo-optimization`,
+`app-store-readiness`, `audit-trails`, `deslopify-refactor`, `optimize-ci`, and
+`explicit-state-machines`. Their scripts are agent-tool commands (`space`,
+`perf`, `screenshots`, `videos`, `seo probe`, `deslop`, and `ci timings`), run
+with each checkout's pin. `agent-tool skills install --apply` safely prunes
+retired or deselected managed skills. A skill only one repository uses stays in
+that repository's skill folders.
 
 Install them only through a repository's pin, never by linking a clone's copy
 into `~/.agents/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills`,
-or a Claude Code configuration directory's `skills/`. Claude Code and
-Antigravity CLI (`agy`) prefer a personal skill to the project's managed copy
-of the same name, so a personal copy or link overrides every repository's pin.
-`bun run health` lists each personal skill named like one the workspace's
-agent-tool manages, link or not, across `~/.agents/skills`,
-`~/.gemini/antigravity-cli/skills`, `~/.gemini/skills`, and every Claude Code
-configuration directory agent-tool would find. Login, folder trust, plugins,
-and user-scope MCP servers such as [Sentry](secrets.md#sentry-mcp) stay per
-harness configuration directory.
+`~/.codex/skills`, `~/.omp/agent/skills`, or a Claude Code configuration
+directory's `skills/`. Claude Code and Antigravity CLI (`agy`) prefer a
+personal skill to the project's managed copy of the same name, so a personal
+copy or link overrides every repository's pin. `bun run health` lists each
+personal skill named like one the workspace's agent-tool manages, link or not,
+across `~/.agents/skills`, `~/.gemini/antigravity-cli/skills`,
+`~/.gemini/skills`, `~/.codex/skills`, `~/.omp/agent/skills`, and every Claude
+Code configuration directory agent-tool would find. Login, folder trust,
+plugins, and user-scope MCP servers such as [Sentry](secrets.md#sentry-mcp)
+stay per harness configuration directory.
 
 ## Ephemeral checkouts
 
