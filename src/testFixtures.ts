@@ -60,7 +60,7 @@ function write(root: string, files: Record<string, string>): void {
 
 /** The default AGENTS.md and README.md of `checkoutFixture`. */
 export const GUIDANCE =
-  "# Repository guidance\n\n## Output capture\n\nRun `bun run agent:run` and read `bun run agent:logs <log>`.\n\n## State machines\n\nFollow the explicit-state-machines skill.\n\n## Disk space\n\nRun `bun run agent-tool space --ensure 20 --apply` and continue; see the space-cleanup skill.\n";
+  "# Repository guidance\n\n## Output capture\n\nRun `bun run agent:run` and read `bun run agent:logs <log>`.\n\n## Disk space\n\nRun `bun run agent-tool space --ensure 20 --apply` and continue; see the space-cleanup skill.\n";
 export const README = "# demo\n\nA demo project.\n\n## Quick start\n\n```sh\nbun install\n```\n";
 
 let template: string | undefined;

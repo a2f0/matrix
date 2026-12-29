@@ -1,7 +1,7 @@
 # Dependency maintenance
 
 Use the managed [update-dependencies skill](../.agents/skills/update-dependencies/SKILL.md)
-and the [sweep rules](../AGENTS.md#sweeps-across-checkouts). Each checkout's own
+and the [sweep procedure](sweeps.md#procedure). Each checkout's own
 guidance determines its setup, validation, release, and deployment requirements.
 
 ## Where information belongs
@@ -46,7 +46,7 @@ deployments, including effects from hooks and CI. Destructive, replacement, or
 unverifiable upgrade groups stay pinned and are reported in the upgrade PR and
 sweep ledger.
 
-[Sweep step 6](../AGENTS.md#sweeps-across-checkouts) sets how far a
+[Sweep step 6](sweeps.md#procedure) sets how far a
 dependency-update request ships by default. Explicit inventory-only,
 local-change, or open-PR-only requests retain their narrower scope. A preview alone
 does not authorize deployment, and the shipping default does not authorize a

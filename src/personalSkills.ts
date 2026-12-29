@@ -65,14 +65,17 @@ export function managedSkillNames(root: string): string[] | undefined {
 
 /**
  * Entries in `~/.agents/skills`, Antigravity CLI's `~/.gemini/antigravity-cli/skills` and
- * `~/.gemini/skills`, and each Claude Code configuration directory's `skills/` named like a
- * managed skill: links (dangling or not), directories, or files, as `~/...` paths.
+ * `~/.gemini/skills`, Codex's `~/.codex/skills`, omp's `~/.omp/agent/skills`, and each Claude
+ * Code configuration directory's `skills/` named like a managed skill: links (dangling or not),
+ * directories, or files, as `~/...` paths.
  */
 export function shadowingSkills(managed: string[], home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const directories = [
     path.join(home, ".agents", "skills"),
     path.join(home, ".gemini", "antigravity-cli", "skills"),
     path.join(home, ".gemini", "skills"),
+    path.join(home, ".codex", "skills"),
+    path.join(home, ".omp", "agent", "skills"),
     ...claudeConfigDirs(home, env).map(directory => path.join(directory, "skills")),
   ];
   return directories.flatMap(directory =>

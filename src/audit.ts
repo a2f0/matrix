@@ -217,10 +217,6 @@ function guidanceSectionProblems(guidance: string | undefined, title: string, te
   return terms.filter(term => !text.includes(term)).map(term => `${title} guidance does not mention ${term}`);
 }
 
-const STATE_MACHINES_SKILL = "explicit-state-machines";
-/** The first agent-tool release that ships the explicit-state-machines skill and its scanner. */
-const STATE_MACHINES_AGENT_TOOL = "0.1.51";
-
 const SPACE_SKILL = "space-cleanup";
 
 /** Whether an agent-tool skill ships here (the producer) or is installed as a managed skill, which release `since` first ships. */
@@ -317,7 +313,7 @@ function registryDependencies(manifest: Record<string, unknown> | undefined): Re
   );
 }
 
-const ONBOARDING = "AGENTS.md#onboarding-a-repository";
+const ONBOARDING = "docs/onboarding.md";
 
 /** Hermes truncates a context file past this many characters (Unicode code points), dropping its middle. */
 export const AGENTS_MD_MAX_CHARS = 20_000;
@@ -374,10 +370,10 @@ export const RULES: readonly Rule[] = [
   },
   {
     id: "no-claude-md",
-    summary: "No CLAUDE.md; Claude Code reads AGENTS.md when none exists",
+    summary: "No CLAUDE.md, .claude/rules/, or .claude/commands/; Claude Code reads AGENTS.md and managed skills directly",
     source: ONBOARDING,
     check: checkout => {
-      const files = checkout.tracked(":(glob)**/CLAUDE.md");
+      const files = checkout.tracked(":(glob)**/CLAUDE.md", ":(glob)**/.claude/rules/**", ":(glob)**/.claude/commands/**");
       return files.length === 0 ? pass : fail(`tracked ${files.join(", ")}`);
     },
   },
@@ -453,16 +449,6 @@ export const RULES: readonly Rule[] = [
       problems([...outputCaptureScriptProblems(checkout), ...guidanceSectionProblems(checkout.read("AGENTS.md"), "Output capture", OUTPUT_CAPTURE_SCRIPTS)]),
   },
   {
-    id: "state-machines",
-    summary: "A State machines section in AGENTS.md naming the explicit-state-machines skill, and the skill installed",
-    source: "docs/tooling.md#state-machines",
-    check: checkout =>
-      problems([
-        ...guidanceSectionProblems(checkout.read("AGENTS.md"), "State machines", [STATE_MACHINES_SKILL]),
-        ...managedSkillProblems(checkout, STATE_MACHINES_SKILL, STATE_MACHINES_AGENT_TOOL),
-      ]),
-  },
-  {
     id: "disk-space",
     summary: "A Disk space section in AGENTS.md telling agents to free space and keep working, and the command and skill it names",
     source: "docs/tooling.md#disk-space",
@@ -475,7 +461,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "readme-title",
     summary: "The README's H1 is the plain project name, with no link and no link line after it; a profile repository may have no README",
-    source: "AGENTS.md#readme-files",
+    source: "docs/tooling.md#readme-files",
     check: checkout => {
       const readme = checkout.read("README.md");
       if (readme === undefined)
@@ -492,7 +478,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "readme-quick-start",
     summary: `The README has a Quick start section; a profile repository's ${PROFILE_GUIDE} has it instead`,
-    source: "AGENTS.md#readme-files",
+    source: "docs/tooling.md#readme-files",
     check: checkout => {
       const file = isProfile(checkout) ? PROFILE_GUIDE : "README.md";
       const guide = checkout.read(file);
@@ -503,7 +489,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "readme-agent-free",
     summary: "The README carries no instructions for coding agents",
-    source: "AGENTS.md#readme-files",
+    source: "docs/tooling.md#readme-files",
     check: checkout => {
       if (isProducer(checkout)) return skip("its product is agent tooling");
       const readme = checkout.read("README.md");
@@ -516,7 +502,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "brand-images",
     summary: "Brand images render from assets/brand/logo.svg through agent-tool.json, with no committed rasters",
-    source: "AGENTS.md#brand-images",
+    source: "docs/tooling.md#brand-images",
     check: checkout => {
       if (!checkout.exists("assets/brand")) return skip("no assets/brand");
       const found: string[] = [];

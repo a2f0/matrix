@@ -3,8 +3,7 @@
 `bun run sweep` records what happened in each repository during a sweep and
 the friction met along the way, and `sweep retro` groups that friction across
 sweeps so recurring causes become lessons instead of being rediscovered. The
-[sweep rules](../AGENTS.md#sweeps-across-checkouts) say when to call each
-command.
+[procedure](#procedure) below says when to call each command.
 
 ```sh
 bun run sweep start chore/topic --topic "Describe the change" [repo...]
@@ -16,6 +15,74 @@ bun run sweep report chore/topic [--markdown]
 bun run sweep list
 bun run sweep retro [branch...] [--last 5] [--min-repos 2] [--min-sweeps 2]
 ```
+
+## Procedure
+
+Coordinate a sweep from a session started in this workspace root; checkouts
+outside a session's working directories can make delegated agents stop for
+permission prompts.
+
+1. Run `bun run sync`, then `bun run status`. Without named targets, a sweep
+   covers every managed checkout where the change applies. Change only `ready`
+   checkouts; report the rest rather than resetting, stashing, or discarding
+   them. Ship an untracked `.DS_Store`'s ignore rule instead of deleting it. A
+   clean checkout on a renamed former default branch with a gone upstream may
+   switch to the current default with user approval (keep the old branch; move
+   aside rather than delete untracked files). Reinstall here first if
+   `staleInstalls` lists `workspace`, and tell stale checkouts' delegates to
+   reinstall before running scripts. Open the ledger with
+   `bun run sweep start <branch> --topic <text> [repo...]`.
+2. Each checkout is its own repository; `matrix/AGENTS.md` stops at its
+   boundary. Read the checkout's `AGENTS.md`, README, and linked docs before
+   editing, and run Git, `gh`, package, and test commands inside it.
+3. Inspect before editing and inventory every form of the target (including
+   shell variables and repository-owned skills). Start from `bun run audit`
+   failures when applicable. When the change does not apply or is already true,
+   record `unchanged` and leave the checkout untouched. Dependency sweeps follow
+   `update-dependencies` (without agent-tool, run its Terraform plan check
+   through the
+   [plan helper](dependency-upgrades.md#plan-helper-for-checkouts-without-agent-tool))
+   and keep constraints vs. run evidence per
+   [dependency maintenance](dependency-upgrades.md#where-information-belongs).
+4. Use one `<type>/<topic>` Conventional Commits branch across the sweep,
+   created with
+   `agent-tool branch create <branch> --base <default-branch> --remote origin`
+   and pushed with `agent-tool branch push <reviewed-head> --remote origin`
+   using the checkout's pinned CLI. Run its documented setup before committing
+   so its hooks run. Put pinned tools from `~/.local/share/mise/installs` first
+   on `PATH` after any `cd` ([delegate briefs](#delegate-briefs)); never run
+   `mise trust`. Commit only the sweep's change.
+5. Ship each checkout independently with `ship-pr` using its pinned agent-tool
+   (or `node_modules/.bin/agent-tool --repo checkouts/<name>` from this
+   workspace when absent). Order producer -> consumer releases: merge the
+   producer, confirm its publish run and registry tarball, then start consumers
+   against the exact version (if the producer's publish fails after merge, pin
+   the first release that publishes once its tarball confirms the change). Wait
+   for CI with `agent-tool pr checks --wait --head <reviewed-head>`.
+6. Dependency updates ship through merge and normal merge-triggered publish or
+   deploy unless a narrower scope is requested; other sweeps stop at open PRs
+   unless merging is authorized. Poll npm for propagation after publish; never
+   weaken repo policy or pin unpublished builds (report waiting consumers as
+   blocked).
+7. Delegate one checkout per subagent when supported; do not edit delegated
+   checkouts yourself. Cap at four delegates and two heavy suites at once
+   ([scheduling](#scheduling)). Abandon superseded branches
+   ([orphaned branches](health.md#orphaned-branches)) and record the checkout
+   `unchanged`, naming the superseding PR. Record status, commits, PR, review,
+   and friction as it happens (`--retry`, `--fallback`, `--declined`, `--manual`
+   with kebab-case causes) via `bun run sweep record <branch> <repo>` (or
+   `bun run --cwd <workspace> sweep record`), finishing with
+   `bun run sweep report <branch>`.
+8. After PRs merge, use the `reset` skill
+   (`agent-tool repo cleanup <pr> <shipped-head> --apply`, honoring stronger
+   cleanup where present), prune ephemeral worktrees/clones while keeping
+   standing checkouts ([ephemeral checkouts](tooling.md#ephemeral-checkouts)),
+   reinstall dependencies/hooks, and run `bun run sync`. If authorized,
+   `bun run branches <repo...> --apply` prunes orphaned branches.
+9. Run `bun run sweep retro` before reporting; resolve recurring causes in the
+   owning repository (shipped PR or listed follow-up) and record with
+   `bun run sweep resolve` ([retro](#retro)). Never weaken policy for friction;
+   replace prose with commands when possible.
 
 ## Storage
 

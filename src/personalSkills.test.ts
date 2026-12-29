@@ -49,15 +49,22 @@ test("reports personal skills named like a managed skill, whatever holds the nam
   symlinkSync(path.join(dir, "gone", "space-cleanup"), path.join(dir, ".agents", "skills", "space-cleanup"));
   mkdirSync(path.join(dir, ".gemini", "antigravity-cli", "skills", "ship-pr"), { recursive: true });
   mkdirSync(path.join(dir, ".gemini", "skills", "reset"), { recursive: true });
+  mkdirSync(path.join(dir, ".codex", "skills"), { recursive: true });
+  symlinkSync(path.join(dir, "gone", "app-store-readiness"), path.join(dir, ".codex", "skills", "app-store-readiness"));
+  mkdirSync(path.join(dir, ".omp", "agent", "skills", "optimize-ci"), { recursive: true });
   mkdirSync(path.join(dir, ".claude", "skills", "seo-optimization"));
-  symlinkSync(path.join(dir, "elsewhere"), path.join(dir, ".claude2", "skills", "take-screenshots"));
+  symlinkSync(path.join(dir, "elsewhere"), path.join(dir, ".claude2", "skills", "capture-artifacts"));
   mkdirSync(path.join(dir, ".claude2", "skills", "my-own"));
-  expect(shadowingSkills(["reset", "seo-optimization", "ship-pr", "space-cleanup", "take-screenshots"], dir, {})).toEqual([
+  expect(
+    shadowingSkills(["app-store-readiness", "capture-artifacts", "optimize-ci", "reset", "seo-optimization", "ship-pr", "space-cleanup"], dir, {}),
+  ).toEqual([
     "~/.agents/skills/space-cleanup",
     "~/.gemini/antigravity-cli/skills/ship-pr",
     "~/.gemini/skills/reset",
+    "~/.codex/skills/app-store-readiness",
+    "~/.omp/agent/skills/optimize-ci",
     "~/.claude/skills/seo-optimization",
-    "~/.claude2/skills/take-screenshots",
+    "~/.claude2/skills/capture-artifacts",
   ]);
   expect(shadowingSkills([], dir, {})).toEqual([]);
   // A configuration directory outside the home directory keeps its absolute path.
