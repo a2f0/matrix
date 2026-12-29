@@ -28,6 +28,8 @@
    managed skill directories from checkout linters that reject them.
 5. Ensure root `.gitignore` lists `.DS_Store` (plain pattern, matching at every
    depth) so Finder metadata never blocks `sync`.
-6. Bring READMEs to the [README rules](tooling.md#readme-files).
+6. Bring READMEs to the [README rules](tooling.md#readme-files) and, for
+   repositories serving public websites, enable the `web` skill profile and
+   bring them to the [search indexing standard](tooling.md#search-indexing).
 7. Run `bun run audit <name>` once merged; report any remaining failure as
    unfinished onboarding.

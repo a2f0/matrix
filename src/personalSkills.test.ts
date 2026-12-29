@@ -39,7 +39,7 @@ test("reads the managed skill names from the workspace's skills manifest", () =>
     ".agents/skills/space-cleanup/agents/openai.yaml": "x",
   };
   writeFileSync(path.join(root, ".agent-tool-skills.json"), JSON.stringify({ schemaVersion: 1, files }));
-  expect(managedSkillNames(root)).toEqual(["ship-pr", "space-cleanup"]);
+  expect(managedSkillNames(root)).toEqual(["open-issue", "open-pr", "ship-pr", "space-cleanup", "squash-merge", "take-screenshots", "take-videos"]);
 });
 
 test("reports personal skills named like a managed skill, whatever holds the name", () => {

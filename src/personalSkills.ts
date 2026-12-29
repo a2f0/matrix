@@ -1,9 +1,8 @@
-// Personal skills that override managed ones. agent-tool installs the shared skills into each
-// repository, and Claude Code (~/.claude/skills, or the skills/ of its config directory) and
-// Antigravity CLI (~/.gemini/antigravity-cli/skills and ~/.gemini/skills) prefer a personal skill
-// to a project skill of the same name, so a personal copy or a link to another clone's copy
-// silently replaces every repository's pinned one. Health reports any that remain; removing one
-// stays a person's decision.
+// Personal skills that override or shadow managed ones. agent-tool installs the shared skills into
+// each repository, and Claude Code (~/.claude/skills, or the skills/ of its config directory),
+// Antigravity CLI (~/.gemini/antigravity-cli/skills and ~/.gemini/skills), Codex (~/.codex/skills),
+// and omp (~/.omp/agent/skills) load personal copies or links alongside/ahead of project copies.
+// Health reports any matching current or retired managed skill names; removing one stays a person's decision.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -49,7 +48,10 @@ function isDirectory(file: string): boolean {
   }
 }
 
-/** The skill names the workspace's `.agent-tool-skills.json` installs; undefined when it is missing or unreadable. */
+/** Managed skills retired in agent-tool 0.1.121; leftover personal copies would still load old procedures. */
+const RETIRED_MANAGED_SKILLS = ["open-issue", "open-pr", "squash-merge", "take-screenshots", "take-videos"] as const;
+
+/** The skill names the workspace's `.agent-tool-skills.json` installs (plus retired managed names); undefined when it is missing or unreadable. */
 export function managedSkillNames(root: string): string[] | undefined {
   let manifest: unknown;
   try {
@@ -60,7 +62,7 @@ export function managedSkillNames(root: string): string[] | undefined {
   const files = object(object(manifest)?.files);
   if (!files) return undefined;
   const names = Object.keys(files).flatMap(file => /^\.(?:claude|agents)\/skills\/([^/]+)\//.exec(file)?.[1] ?? []);
-  return [...new Set(names)].sort();
+  return [...new Set([...names, ...RETIRED_MANAGED_SKILLS])].sort();
 }
 
 /**

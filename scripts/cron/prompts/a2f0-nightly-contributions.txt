@@ -12,7 +12,7 @@ Workspace: /Users/a2f0/github/matrix-hermes (a clone of a2f0/matrix; follow its 
    - Push with `bun run agent-tool branch push <full 40-char head> --remote origin`.
    - Long waits: keep each foreground command under about 5 minutes. Wait for CI in rounds of `bun run agent-tool pr checks --wait --head <head> --timeout 300` until it settles.
    - This run is unattended, so the approval gate silently blocks commands it flags as dangerous (`python -c`, `bun -e`, `rm -rf`, `git branch -D`, the execute_code tool). Use plain commands, file tools, and agent-tool instead.
-   - Merge with `bun run agent-tool pr merge "" <head> main` after `pr preflight`, then `bun run agent-tool repo cleanup <pr> <head> --apply`, verify the local feature branch is gone, rerun `bun run hooks:install`, wait for the Deploy job on main, and check the live page with `bun run agent-tool seo probe a2f0.github.io /a2f0/`.
+   - Merge with `bun run agent-tool pr preflight <head> main <reviewed-base>` and `bun run agent-tool pr merge "chore: update contributions counts through <D>" <head> main`, then `bun run agent-tool repo cleanup <pr> <head> --apply`, verify the local feature branch is gone, rerun `bun run hooks:install`, wait for the Deploy job on main, and check the live page with `bun run agent-tool seo probe a2f0.github.io /a2f0/`.
    - If CI fails, a gpg signing prompt appears, or anything else fails, do not retry blindly: leave the branch and PR as they are and report.
 4. Do not touch any other checkout, open issues, or change the workspace's files.
 5. Teardown: run `bun run teardown` in the workspace and `bun run agent-tool teardown` in the checkout; stop only what this run started.

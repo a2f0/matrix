@@ -620,6 +620,14 @@ cooling-down and self reviewers (recording transient cooldowns locally per
 user). The user config file lives outside every checkout, so no audit rule can
 check it. Change it only at the user's request.
 
+## Search indexing
+
+Every public website carries complete production search/social metadata and
+keeps every non-production host (`staging`, previews, `*.workers.dev`)
+noindexed, checked via `agent-tool seo probe` and the managed `seo-optimization`
+skill (`web` profile). Change the shared skill upstream in `agent-tool` before
+diverging in one repository.
+
 ## Shared skills
 
 Shared skills ship in agent-tool's managed bundle, and from 0.1.121 onward each
